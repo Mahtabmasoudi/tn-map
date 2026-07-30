@@ -1,5 +1,5 @@
-# never commit your ATTOM API key or local run artifacts
 attom_api_key.txt
 attom_cache.json
+attom_cache_mid.json
 update_log.txt
 needs_review.txt
