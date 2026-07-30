@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+# =====================================================================
+# Land Values - ATTOM refresh pipeline
+# ---------------------------------------------------------------------
+# Pulls the assessor MARKET LAND VALUE for large rural Tennessee parcels
+# (500-1,200 acres) straight from the ATTOM Property API, builds a per-year
+# value-per-acre series for each parcel, and regenerates the map's data file
+# (tn_landvals_data.js) -> then commits + pushes to GitHub so the live map
+# stays current.
+#
+# It regenerates ONLY the two ATTOM-sourced blocks:
+#     LANDVAL     - per-parcel value series          (from ATTOM)
+#     LANDVALYR   - statewide yearly median rollup    (derived from LANDVAL)
+# and PRESERVES verbatim the two non-ATTOM blocks already in the file:
+#     WPARCELS    - target-watershed parcel geometry  (assessment + geometry)
+#     LANDPX      - large-parcel sale-price trend      (TN Comptroller sales)
+#
+# Usage:  double-click run_update.cmd   (or:  python land_values_update.py)
+# One-time setup:  run setup.cmd once first, and put your ATTOM key in
+#                  attom_api_key.txt  (or set the ATTOM_API_KEY env var).
+# =====================================================================
+import json, math, os, re, subprocess, sys, time, urllib.request, urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+
+# ------------------------- CONFIG (edit these) -----------------------
+AC_MIN        = 500     # LARGE band lower bound (the primary sample) ...
+AC_MAX        = 1200    # ... and its upper bound
+MID_AC_MIN    = 250     # MID band = [250, 500); LARGE band = [500, 1200].
+                        # One sweep pulls 250-1,200 ac, then splits into the two bands.
+AUTO_GIT_PUSH = True    # set False to update the data file only and NOT push
+GIT_BRANCH    = "main"
+CACHE_DAYS    = 30      # reuse a parcel's ATTOM assessment history for this many days
+REQUEST_PAUSE = 0.20    # seconds between ATTOM calls (be polite to the rate limit)
+MAX_RETRIES   = 4       # retry a failed/limited ATTOM call this many times, THEN stop the run
+ABORT_IF_DRY  = 40      # if this many calls are made but ZERO parcels come back usable, abort the
+                        # run (something's wrong - bad plan/params) so the rest of the quota is saved
+ONE_COUNTY    = ""      # e.g. "47037" (Davidson) to test against a single county; "" = all TN
+CALL_BUDGET   = 0       # max ATTOM calls to make in ONE run, then stop GRACEFULLY (0 = no limit).
+                        # Set this a little BELOW your ATTOM daily allowance. Progress is cached
+                        # after every county, so the next run resumes where this one stopped -
+                        # you can complete the whole state over several days without wasting calls.
+                        # ATTOM's daily quota resets at 23:59:59 PDT (= 02:59:59 America/New_York).
+
+# ATTOM lot-size search filter. Per ATTOM's property search these are the
+# MIN / MAX lot size in ACRES. If your ATTOM plan names them differently,
+# change only these two constants (everything else client-side re-filters
+# to MID_AC_MIN..AC_MAX anyway, so bad server filtering can't corrupt the data).
+LOT_MIN_PARAM = "lotsize1"
+LOT_MAX_PARAM = "lotsize2"
+# ---------------------------------------------------------------------
+
+HERE      = Path(__file__).resolve().parent
+OUT_JS    = HERE / "tn_landvals_data.js"     # what the map reads (regenerated)
+KEY_FILE  = HERE / "attom_api_key.txt"       # your ATTOM key (git-ignored)
+CACHE     = HERE / "attom_cache.json"         # remembers per-parcel history between runs
+LOG       = HERE / "update_log.txt"
+REVIEW    = HERE / "needs_review.txt"
+
+ATTOM_BASE   = "https://api.gateway.attomdata.com/propertyapi/v1.0.0"
+SNAPSHOT_URL = ATTOM_BASE + "/property/snapshot"
+HISTORY_URL  = ATTOM_BASE + "/assessmenthistory/detail"
+# Same live HUC8 watershed service the map uses, so refreshed parcels get the
+# same watershed code the page groups by.
+HUC_URL = ("https://services.arcgis.com/P3ePLMYs2RVChkJx/arcgis/rest/services/"
+           "Watershed_Boundary_Dataset_HUC_8s/FeatureServer/0/query")
+
+# The 95 Tennessee counties, FIPS code -> name (state FIPS 47).
+TN_COUNTIES = {
+ "47001":"Anderson","47003":"Bedford","47005":"Benton","47007":"Bledsoe","47009":"Blount",
+ "47011":"Bradley","47013":"Campbell","47015":"Cannon","47017":"Carroll","47019":"Carter",
+ "47021":"Cheatham","47023":"Chester","47025":"Claiborne","47027":"Clay","47029":"Cocke",
+ "47031":"Coffee","47033":"Crockett","47035":"Cumberland","47037":"Davidson","47039":"Decatur",
+ "47041":"DeKalb","47043":"Dickson","47045":"Dyer","47047":"Fayette","47049":"Fentress",
+ "47051":"Franklin","47053":"Gibson","47055":"Giles","47057":"Grainger","47059":"Greene",
+ "47061":"Grundy","47063":"Hamblen","47065":"Hamilton","47067":"Hancock","47069":"Hardeman",
+ "47071":"Hardin","47073":"Hawkins","47075":"Haywood","47077":"Henderson","47079":"Henry",
+ "47081":"Hickman","47083":"Houston","47085":"Humphreys","47087":"Jackson","47089":"Jefferson",
+ "47091":"Johnson","47093":"Knox","47095":"Lake","47097":"Lauderdale","47099":"Lawrence",
+ "47101":"Lewis","47103":"Lincoln","47105":"Loudon","47107":"McMinn","47109":"McNairy",
+ "47111":"Macon","47113":"Madison","47115":"Marion","47117":"Marshall","47119":"Maury",
+ "47121":"Meigs","47123":"Monroe","47125":"Montgomery","47127":"Moore","47129":"Morgan",
+ "47131":"Obion","47133":"Overton","47135":"Perry","47137":"Pickett","47139":"Polk",
+ "47141":"Putnam","47143":"Rhea","47145":"Roane","47147":"Robertson","47149":"Rutherford",
+ "47151":"Scott","47153":"Sequatchie","47155":"Sevier","47157":"Shelby","47159":"Smith",
+ "47161":"Stewart","47163":"Sullivan","47165":"Sumner","47167":"Tipton","47169":"Trousdale",
+ "47171":"Unicoi","47173":"Union","47175":"Van Buren","47177":"Warren","47179":"Washington",
+ "47181":"Wayne","47183":"Weakley","47185":"White","47187":"Williamson","47189":"Wilson",
+}
+
+def log(msg):
+    line = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
+    print(line)
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+# ------------------------- API key -----------------------------------
+def load_api_key():
+    key = os.environ.get("ATTOM_API_KEY", "").strip()
+    if not key and KEY_FILE.exists():
+        key = KEY_FILE.read_text(encoding="utf-8").strip()
+    # tolerate a "ATTOM_API_KEY=xxxx" line in the file
+    if key.lower().startswith("attom_api_key"):
+        key = key.split("=", 1)[-1].strip()
+    if not key or key.startswith("PASTE-"):
+        raise SystemExit(
+            "No ATTOM API key found. Put your key in attom_api_key.txt "
+            "(one line, just the key) or set the ATTOM_API_KEY environment variable.")
+    return key
+
+API_KEY = None   # set in main()
+CALLS_MADE = 0   # ATTOM calls attempted this run (for logging + the CALL_BUDGET cap)
+
+class AttomStop(Exception):
+    """Raised to stop the run GRACEFULLY (save progress + rebuild), not crash.
+    Used when ATTOM refuses calls (quota/auth) or the CALL_BUDGET is reached."""
+
+# ------------------------- ATTOM HTTP --------------------------------
+def attom_get(url, params):
+    """GET an ATTOM endpoint with the apikey header. Returns parsed JSON, or
+    None on a 'no records' 400/404 (a normal, expected empty result). Raises
+    AttomStop when the call budget is hit or ATTOM refuses the key/quota."""
+    global CALLS_MADE
+    if CALL_BUDGET and CALLS_MADE >= CALL_BUDGET:
+        raise AttomStop(f"reached CALL_BUDGET of {CALL_BUDGET} ATTOM calls for this run")
+    CALLS_MADE += 1
+    q = url + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(q, headers={
+        "apikey": API_KEY, "Accept": "application/json",
+        "User-Agent": "land-values-updater/1.0"})
+    last = None
+    for attempt in range(MAX_RETRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=45) as r:
+                time.sleep(REQUEST_PAUSE)
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            code = e.code
+            if code in (400, 404):
+                # ATTOM returns these when a query simply matched nothing.
+                return None
+            if code in (429, 500, 502, 503, 504):
+                wait = 2 ** attempt
+                log(f"    ATTOM {code}; backing off {wait}s (try {attempt+1}/{MAX_RETRIES})")
+                time.sleep(wait); last = e; continue
+            if code in (401, 403):
+                # Auth OR daily-quota exhaustion. Stop gracefully so the calls
+                # already spent this run are kept (cache is saved per county).
+                raise AttomStop(f"ATTOM refused the call ({code}) - bad key or daily "
+                                f"quota used up (resets 23:59:59 PDT). Made {CALLS_MADE} calls this run.")
+            last = e; time.sleep(1)
+        except AttomStop:
+            raise
+        except Exception as e:
+            last = e; time.sleep(1 + attempt)
+    # A real, persistent failure (NOT a normal empty result). Stop the whole run so the
+    # rest of your daily quota isn't spent on calls that keep failing. Progress is saved.
+    raise AttomStop(f"ATTOM call failed {MAX_RETRIES}x ({last}) - stopping so no more of your "
+                    f"quota is wasted. Made {CALLS_MADE} calls this run.")
+
+# ------------------------- JSON field helpers ------------------------
+def find_num(obj, *names):
+    """Case-insensitive recursive search for the first numeric value stored
+    under any of the given key names. Robust to ATTOM's exact nesting/casing."""
+    want = {n.lower() for n in names}
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if k.lower() in want:
+                    try:
+                        f = float(v)
+                        if f != 0 or isinstance(v, (int, float)):
+                            return f
+                    except (TypeError, ValueError):
+                        pass
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+def find_str(obj, *names):
+    want = {n.lower() for n in names}
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if k.lower() in want and isinstance(v, str) and v.strip():
+                    return v.strip()
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+def acres_of(prop):
+    """Lot size in acres from an ATTOM property object."""
+    ac = find_num(prop, "lotSize1", "lotsize1", "lotsizeacres", "lotAcres")
+    if ac and 0 < ac < 100000:
+        return ac
+    sqft = find_num(prop, "lotSize2", "lotsize2", "lotsizesqft", "lotSizeSquareFeet")
+    if sqft and sqft > 0:
+        return sqft / 43560.0
+    return None
+
+# ------------------------- fetch parcels -----------------------------
+def fetch_parcels(fips, county_name):
+    """All parcels in a county within the MID_AC_MIN..AC_MAX acre range
+    (both the mid 250-500 and large 500-1,200 bands; split later in main)."""
+    out, page, PAGESIZE = [], 1, 100
+    while True:
+        params = {"geoid": "CO" + fips, "pagesize": PAGESIZE, "page": page,
+                  LOT_MIN_PARAM: MID_AC_MIN, LOT_MAX_PARAM: AC_MAX}
+        data = attom_get(SNAPSHOT_URL, params)
+        if not data:
+            break
+        props = data.get("property") or []
+        if not props:
+            break
+        for p in props:
+            attom_id = find_num(p, "attomId", "attomid", "id")
+            ac = acres_of(p)
+            lat = find_num(p, "latitude"); lon = find_num(p, "longitude")
+            if attom_id is None or ac is None or lat is None or lon is None:
+                continue
+            if not (MID_AC_MIN <= ac <= AC_MAX):   # authoritative client-side range filter
+                continue
+            own = (find_str(p, "owner1FullName", "fullName", "owner")
+                   or _owner_from_parts(p) or "")
+            out.append({"id": str(int(attom_id)), "lat": round(lat, 6),
+                        "lon": round(lon, 6), "ac": int(round(ac)),
+                        "own": own, "co": county_name})
+        total = 0
+        try: total = int(((data.get("status") or {}).get("total")) or 0)
+        except (TypeError, ValueError): total = 0
+        if len(props) < PAGESIZE or (total and page * PAGESIZE >= total):
+            break
+        page += 1
+        if page > 50:   # safety valve
+            break
+    return out
+
+def _owner_from_parts(p):
+    owner = p.get("owner") if isinstance(p.get("owner"), dict) else None
+    if not owner:
+        return None
+    o1 = owner.get("owner1") if isinstance(owner.get("owner1"), dict) else {}
+    parts = [o1.get("firstNameAndMi") or o1.get("firstName") or "", o1.get("lastName") or ""]
+    name = " ".join(x for x in parts if x).strip()
+    return name or None
+
+# ------------------------- assessment history ------------------------
+YEAR_KEYS = ("taxYear", "taxyear", "assdYear", "assessedYear", "year", "pubDate", "assdyear")
+
+def _year_of(rec):
+    for k in YEAR_KEYS:
+        v = _deep_get_ci(rec, k)
+        if v is not None:
+            try:
+                y = int(str(v)[:4])
+                if 1990 <= y <= 2100:
+                    return y
+            except (TypeError, ValueError):
+                pass
+    return None
+
+def _deep_get_ci(obj, name):
+    name = name.lower()
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if k.lower() == name and not isinstance(v, (dict, list)):
+                    return v
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+def fetch_history_series(attom_id, acres):
+    """Return a sorted [[year, $/ac], ...] series of MARKET LAND VALUE per acre."""
+    data = attom_get(HISTORY_URL, {"attomid": attom_id})
+    if not data:
+        return []
+    props = data.get("property") or []
+    by_year = {}
+    for rec in props:
+        year = _year_of(rec)
+        if year is None:
+            continue
+        land = find_num(rec, "mktLandValue", "mktlandvalue", "assdLandValue",
+                        "assdlandvalue", "landValue", "landvalue", "mktLand")
+        if land is None or land <= 0:
+            continue
+        per_ac = round(land / acres)
+        if per_ac <= 0:
+            continue
+        # if two records share a year, keep the larger (market > use-value)
+        by_year[year] = max(per_ac, by_year.get(year, 0))
+    return [[y, by_year[y]] for y in sorted(by_year)]
+
+# ------------------------- HUC8 point-in-polygon ---------------------
+def fetch_huc_polygons():
+    """TN HUC8 watershed polygons as [(huc8, [rings...]), ...] for point tests."""
+    tn = {"xmin": -90.6, "ymin": 34.8, "xmax": -81.4, "ymax": 36.9,
+          "spatialReference": {"wkid": 4326}}
+    params = {"where": "1=1", "geometry": json.dumps(tn),
+              "geometryType": "esriGeometryEnvelope", "inSR": "4326",
+              "spatialRel": "esriSpatialRelIntersects", "outFields": "huc8,name",
+              "returnGeometry": "true", "outSR": "4326",
+              "resultRecordCount": "1000", "f": "geojson"}
+    q = HUC_URL + "?" + urllib.parse.urlencode(params)
+    try:
+        req = urllib.request.Request(q, headers={"User-Agent": "Mozilla/5.0",
+                                                 "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=45) as r:
+            gj = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as e:
+        log(f"  (HUC8 geometry fetch failed: {e}; parcels will have no watershed code)")
+        return []
+    polys = []
+    for f in gj.get("features", []):
+        p = f.get("properties") or {}
+        huc = str(p.get("huc8") or p.get("HUC8") or p.get("hu_8") or "")
+        geom = f.get("geometry") or {}
+        gtype, coords = geom.get("type"), geom.get("coordinates")
+        if not huc or not coords:
+            continue
+        if gtype == "Polygon":
+            polys.append((huc, [coords]))
+        elif gtype == "MultiPolygon":
+            polys.append((huc, coords))
+    return polys
+
+def _in_ring(lon, lat, ring):
+    inside = False
+    n = len(ring); j = n - 1
+    for i in range(n):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if ((yi > lat) != (yj > lat)) and \
+           (lon < (xj - xi) * (lat - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+def _in_polygon(lon, lat, polygon):
+    # polygon = [outer_ring, hole1, hole2, ...]
+    if not polygon or not _in_ring(lon, lat, polygon[0]):
+        return False
+    for hole in polygon[1:]:
+        if _in_ring(lon, lat, hole):
+            return False
+    return True
+
+def huc_for(lon, lat, polys):
+    for huc, multipoly in polys:
+        for polygon in multipoly:
+            if _in_polygon(lon, lat, polygon):
+                return huc
+    return ""
+
+# ------------------------- cache -------------------------------------
+# The cache is the pipeline's resumable memory. Two sections:
+#   counties[fips]      = {"ts", "parcels":[{id,lat,lon,ac,own,co}, ...]}  (one snapshot sweep)
+#   history[attomId]    = {"ts", "ac", "s":[[year,$/ac], ...]}              (one history call)
+# It is saved after EVERY county, so a run that stops on the daily quota keeps
+# all the calls it already spent, and the next run skips anything cached.
+def load_cache():
+    data = {}
+    if CACHE.exists():
+        try:
+            data = json.loads(CACHE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    if "history" not in data:            # migrate the old flat {attomId: {...}} format
+        old = {k: v for k, v in data.items()
+               if isinstance(v, dict) and "s" in v}
+        data = {"history": old, "counties": {}}
+    data.setdefault("counties", {})
+    data.setdefault("history", {})
+    return data
+
+def save_cache(cache):
+    CACHE.write_text(json.dumps(cache), encoding="utf-8")
+
+def cache_fresh(entry):
+    try:
+        ts = datetime.fromisoformat(entry.get("ts"))
+    except Exception:
+        return False
+    return (datetime.now(timezone.utc) - ts).days < CACHE_DAYS
+
+# ------------------------- series math -------------------------------
+def val_at(series, y):
+    """Last recorded value at or before year y (carry-forward), or None."""
+    v = None
+    for yr, val in series:
+        if yr <= y:
+            v = val
+        else:
+            break
+    return v
+
+def build_landvalyr(parcels):
+    """Statewide [[year, median $/ac, parcel count], ...] via carry-forward."""
+    years = sorted({yr for p in parcels for yr, _ in p["s"]})
+    out = []
+    for y in years:
+        vals = [val_at(p["s"], y) for p in parcels]
+        vals = [v for v in vals if v is not None]
+        if not vals:
+            continue
+        vals.sort(); n = len(vals)
+        med = vals[n // 2] if n % 2 else round((vals[n // 2 - 1] + vals[n // 2]) / 2)
+        out.append([y, med, n])
+    return out
+
+# ------------------------- output writer -----------------------------
+def preserved_blocks():
+    """Read the current data file and return the WPARCELS + LANDPX source
+    lines verbatim (these hold non-ATTOM data we must not regenerate)."""
+    if not OUT_JS.exists():
+        raise SystemExit("tn_landvals_data.js not found next to this script - "
+                         "cannot preserve the WPARCELS / LANDPX blocks.")
+    wanted = {}
+    for line in OUT_JS.read_text(encoding="utf-8").splitlines():
+        s = line.lstrip()
+        for name in ("WPARCELS", "LANDPX"):
+            if s.startswith("const " + name + "="):
+                wanted[name] = line.rstrip()
+    missing = [n for n in ("WPARCELS", "LANDPX") if n not in wanted]
+    if missing:
+        raise SystemExit("Could not find these blocks to preserve in "
+                         f"tn_landvals_data.js: {', '.join(missing)}. Aborting so "
+                         "the sale-price / target-watershed data isn't lost.")
+    return wanted["WPARCELS"], wanted["LANDPX"]
+
+def _parcel_obj(p):
+    return {"lat": p["lat"], "lon": p["lon"], "ac": p["ac"], "own": p["own"],
+            "co": p["co"], "s": p["s"], "chg": p["chg"], "now": p["now"], "huc": p["huc"]}
+
+def _emit_parcel_array(name, parcels):
+    """A `const NAME=[ ...one compact object per line... ];` block (readable diffs)."""
+    rows = [json.dumps(_parcel_obj(p), separators=(",", ":"), ensure_ascii=False)
+            for p in sorted(parcels, key=lambda p: (p["co"], -p["ac"]))]
+    if not rows:
+        return "const " + name + "=[];"
+    return "const " + name + "=[\n" + ",\n".join(rows) + "\n];"
+
+def write_js(parcels, landvalyr, mid_parcels, landvalyrmid, wparcels_line, landpx_line):
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    lines = []
+    lines.append("/* tn_landvals_data.js - Page 1 (Land Values Historical Data) dataset.")
+    lines.append(f"   Source: ATTOM assessor market land-value calls. AUTO-GENERATED by")
+    lines.append(f"   land_values_update.py on {stamp}. Re-run run_update.cmd to refresh.")
+    lines.append("   Scope: two parcel bands, per-parcel market-land-value series by year.")
+    lines.append("     LANDVAL     : LARGE band 500-1,200 ac  [{lat,lon,ac,own,co,huc,now,chg,s:[[year,$/ac],...]},...]")
+    lines.append("     LANDVALYR   : LARGE statewide rollup    [[year, median $/ac, parcel count], ...]")
+    lines.append("     LANDVALMID  : MID band 250-500 ac       (same shape as LANDVAL) - shown as a toggle layer")
+    lines.append("     LANDVALYRMID: MID statewide rollup       (same shape as LANDVALYR)")
+    lines.append("     WPARCELS    : GeoJSON of 500-1,200 ac parcels in the 3 target HUC8s (preserved)")
+    lines.append("     LANDPX      : median sale $/ac trend by acreage threshold (preserved, non-ATTOM)")
+    lines.append("   Kept completely independent from the TDEC (HD) dataset. */")
+    lines.append(_emit_parcel_array("LANDVAL", parcels))
+    lines.append("const LANDVALYR=" + json.dumps(landvalyr, separators=(",", ":")) + ";")
+    lines.append(_emit_parcel_array("LANDVALMID", mid_parcels))
+    lines.append("const LANDVALYRMID=" + json.dumps(landvalyrmid, separators=(",", ":")) + ";")
+    lines.append(wparcels_line)
+    lines.append(landpx_line)
+    OUT_JS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+# ------------------------- rebuild from cache ------------------------
+def county_complete(cache, fips):
+    """True when a county's parcel list AND every parcel's history are cached fresh."""
+    cc = cache["counties"].get(fips)
+    if not (cc and cache_fresh(cc)):
+        return False
+    for stub in cc.get("parcels", []):
+        he = cache["history"].get(stub["id"])
+        if not (he and cache_fresh(he) and he.get("ac") == stub["ac"]):
+            return False
+    return True
+
+def build_records(cache, huc_polys):
+    """Assemble the two parcel bands from EVERYTHING cached so far (accumulated
+    across runs/days). Returns (large, mid, no_history)."""
+    large, mid, no_history = [], [], []
+    seen = set()
+    for fips, cc in cache["counties"].items():
+        name = TN_COUNTIES.get(fips, fips)
+        for stub in cc.get("parcels", []):
+            if stub["id"] in seen:
+                continue
+            seen.add(stub["id"])
+            he = cache["history"].get(stub["id"])
+            if not (he and he.get("ac") == stub["ac"]):
+                continue                              # not fetched yet -> skip silently
+            series = he.get("s") or None
+            if series is None:                        # fetched, but ATTOM had no usable value
+                no_history.append(f"{stub['id']} {stub.get('own','')} ({name}) - {stub['ac']} ac")
+                continue
+            v0, vnow = series[0][1], val_at(series, 2025)
+            rec = dict(stub)
+            rec["s"] = series
+            rec["now"] = vnow
+            rec["chg"] = round((vnow / v0 - 1) * 100) if (v0 and vnow) else None
+            rec["huc"] = huc_for(stub["lon"], stub["lat"], huc_polys) if huc_polys else ""
+            if AC_MIN <= stub["ac"] <= AC_MAX:        # LARGE band [500, 1200]
+                large.append(rec)
+            elif MID_AC_MIN <= stub["ac"] < AC_MIN:   # MID band [250, 500)
+                mid.append(rec)
+    return large, mid, no_history
+
+# ------------------------- main --------------------------------------
+def main():
+    global API_KEY
+    API_KEY = load_api_key()
+
+    wparcels_line, landpx_line = preserved_blocks()   # fail fast before any API calls
+    cache = load_cache()
+
+    log("Fetching TN HUC8 watershed polygons for parcel->watershed tagging...")
+    huc_polys = fetch_huc_polygons()
+    log(f"  {len(huc_polys)} HUC8 polygons loaded.")
+
+    counties = {ONE_COUNTY: TN_COUNTIES[ONE_COUNTY]} if ONE_COUNTY else TN_COUNTIES
+    now_iso = datetime.now(timezone.utc).isoformat()
+    stopped = None
+    # how many parcels already have usable history (from earlier runs) - the dry-run
+    # guard only trips if NOTHING usable comes back after ABORT_IF_DRY calls this run.
+    usable = sum(1 for h in cache["history"].values() if h.get("s"))
+    try:
+        for i, (fips, name) in enumerate(sorted(counties.items()), 1):
+            if county_complete(cache, fips):
+                log(f"[{i}/{len(counties)}] {name}: already cached - skipped (0 calls)")
+                continue
+            # parcel list for the county (cached snapshot sweep)
+            cc = cache["counties"].get(fips)
+            if cc and cache_fresh(cc):
+                stubs = cc["parcels"]
+            else:
+                stubs = fetch_parcels(fips, name)          # ATTOM snapshot call(s) (raises AttomStop on error)
+                cache["counties"][fips] = {"ts": now_iso, "parcels": stubs}
+            # per-parcel assessment history (only the ones we don't already have)
+            new_calls = 0
+            for stub in stubs:
+                he = cache["history"].get(stub["id"])
+                if he and cache_fresh(he) and he.get("ac") == stub["ac"]:
+                    continue
+                series = fetch_history_series(stub["id"], stub["ac"])   # ATTOM history call (raises AttomStop on error)
+                cache["history"][stub["id"]] = {"s": series, "ac": stub["ac"], "ts": now_iso}
+                new_calls += 1
+                if series: usable += 1
+                elif not usable and CALLS_MADE >= ABORT_IF_DRY:
+                    raise AttomStop(f"{CALLS_MADE} calls made but ZERO parcels returned usable data - "
+                                    f"stopping so the rest of your quota isn't wasted. Check your ATTOM "
+                                    f"plan covers property/snapshot + assessmenthistory, the API key, and "
+                                    f"the lot-size params (LOT_MIN_PARAM/LOT_MAX_PARAM) at the top.")
+            save_cache(cache)                              # checkpoint after every county
+            log(f"[{i}/{len(counties)}] {name}: {len(stubs)} parcels, "
+                f"{new_calls} new history call(s) (ATTOM calls this run: {CALLS_MADE})")
+    except AttomStop as e:
+        stopped = str(e)
+        save_cache(cache)
+        log(f"STOPPED early: {e}")
+    except Exception as e:
+        save_cache(cache)
+        log(f"Unexpected error ({e}); saving progress and rebuilding from what's cached.")
+
+    # rebuild the data file from ALL cached work (grows across days)
+    parcels, mid_parcels, no_history = build_records(cache, huc_polys)
+    if not parcels and not mid_parcels:
+        raise SystemExit(
+            "No parcels gathered yet - data file left unchanged. "
+            + (f"Run stopped: {stopped}. Re-run after your ATTOM quota resets (23:59:59 PDT)."
+               if stopped else
+               "Check your API key, plan coverage, and the lot-size filter params."))
+
+    landvalyr    = build_landvalyr(parcels)
+    landvalyrmid = build_landvalyr(mid_parcels)
+    write_js(parcels, landvalyr, mid_parcels, landvalyrmid, wparcels_line, landpx_line)
+    save_cache(cache)
+
+    REVIEW.write_text(
+        "Parcels (250-1,200 ac) ATTOM returned with NO usable market-land-value "
+        "history.\nThey are omitted from the map until ATTOM has data for them.\n\n"
+        + ("\n".join(no_history) if no_history else "None - every checked parcel had history.\n"),
+        encoding="utf-8")
+
+    n_done = sum(1 for f in TN_COUNTIES if county_complete(cache, f))
+    nCo = len({p["co"] for p in parcels + mid_parcels})
+    log(f"Summary: LARGE {len(parcels)} / MID {len(mid_parcels)} parcels across {nCo} counties; "
+        f"{len(no_history)} had no history; {CALLS_MADE} ATTOM call(s) this run; "
+        f"counties complete: {n_done}/95.")
+    if stopped:
+        log("Not finished - just run run_update.cmd again after the quota resets "
+            "(23:59:59 PDT / 02:59:59 ET); cached counties are skipped, so it picks up where it left off.")
+
+    if AUTO_GIT_PUSH:
+        try:
+            subprocess.run(["git", "-C", str(HERE), "add", "tn_landvals_data.js"], check=True)
+            r = subprocess.run(["git", "-C", str(HERE), "diff", "--cached", "--quiet"])
+            if r.returncode == 1:
+                msg = (f"Auto-update land values from ATTOM ({datetime.now():%Y-%m-%d}): "
+                       f"{len(parcels)} large + {len(mid_parcels)} mid parcels")
+                subprocess.run(["git", "-C", str(HERE), "commit", "-m", msg], check=True)
+                subprocess.run(["git", "-C", str(HERE), "push", "origin", GIT_BRANCH], check=True)
+                log("Pushed update to GitHub.")
+            else:
+                log("No file changes to push.")
+        except Exception as e:
+            log(f"Git push skipped/failed ({e}). Files are updated locally; push manually if needed.")
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Land Values — Historical (ATTOM, 10-yr, 250–1,200 ac)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.vectorgrid@1.3.0/dist/Leaflet.VectorGrid.bundled.js"></script>
+<script src="https://unpkg.com/pmtiles@3.0.6/dist/pmtiles.js"></script>
+<link rel="stylesheet" href="tn_shared.css"/>
+<style>.swm{width:15px;height:9px;border:1.6px solid #0d9488;background:rgba(13,148,136,.20);flex:none}
+.sumhd{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.szTog{display:flex;gap:0;flex-wrap:wrap}
+.szb{padding:7px 12px;border:1.5px solid #2b6a86;background:#fff;font-size:12px;font-weight:600;color:#2b6a86;cursor:pointer;white-space:nowrap}
+.szb:not(:last-child){border-right:none}
+.szb:first-child{border-radius:6px 0 0 6px}
+.szb:last-child{border-radius:0 6px 6px 0}
+.szb.on{background:#2b6a86;color:#fff}</style>
+</head><body>
+<div class="wrap">
+
+<!-- ============ shared cross-page navigation ============ -->
+<nav class="nav">
+  <a href="land_values.html" class="on">Land Values<span class="ns">ATTOM · 10-yr history · 250–1,200 ac</span></a>
+</nav>
+
+<header>
+<div class="tag">ATTOM · ASSESSOR MARKET LAND VALUE</div>
+<h1>Land Parcel Value - 250 to 1200 Acres a 10 Year History</h1>
+<div class="sub">Assessor market land value per acre for rural tracts (<b>250&ndash;1,200 acres</b>), 2016&ndash;2025, from ATTOM. <b>Refreshed on demand</b> &mdash; run to pull the latest ATTOM values.</div>
+</header>
+
+<div class="card">
+<h2>What This Map Shows</h2>
+<p>This page tracks the <b>assessor's market land value per acre</b> for Tennessee's large rural parcels &mdash; every tract between <b>250 and 1,200 acres</b> that ATTOM returned a value for. Values are shown as a <b>rising envelope</b> (Tennessee reappraises on multi-year cycles; between-cycle years simply carry the last appraisal forward). The window is the <b>past ten years, 2016&ndash;2025</b>.</p>
+<p>Pick any <b>year tab</b> to shade the map by that year's median land value, or <b>10-Year Overall</b> for the current snapshot with each parcel dot colored by its ten-year change. Switch between <b>By County</b> and <b>By Watershed</b> with the toggle. In <b>County</b> view counties are filled by median land value and watershed boundaries stay visible as outlines; in <b>Watershed</b> view the HUC8 basins are filled with a light, semi-transparent shade and county lines drop back to outlines. Zoom to level&nbsp;15 and the boundaries hand off &mdash; individual <b>parcels and value dots</b> become the clickable layer, so you can read a single property without selecting its whole county or watershed. <b>Show All Parcels</b> plots every parcel in the sample regardless of the year filter.</p>
+<div class="warn"><b>How to read this.</b> Values are the assessor's <i>market</i> land value from <b>ATTOM</b> &mdash; appraisals, not sale prices. This sample is <b>refreshed from the ATTOM API by the local pipeline</b> rather than on page load. County boundaries are embedded and work offline; <b>watershed boundaries stream live from ArcGIS Online and need internet</b>, and the parcel layer loads from the local <code>tn_parcels.pmtiles</code> (run and open <code>http://localhost:8777/land_values.html</code>). The ATTOM and TDEC datasets are kept completely independent.</div>
+</div>
+
+<div class="stats" id="stats"></div>
+
+<div class="card">
+<div class="ctl">
+<div class="yrs" id="yrs"></div>
+<div class="geo" id="geoTog">
+<button class="gb on" data-g="county">By County</button>
+<button class="gb" data-g="wshed">By Watershed</button>
+</div>
+</div>
+<div class="mapbox"><div id="map"></div>
+<div class="lyr">
+<div class="lt">Reference Layers</div>
+<div class="grp">
+<label><input type="checkbox" id="ckPcl"><span class="swp"></span> All property</label>
+<div class="hint" id="pclHint">Every parcel · zoom in · 86 of 95 counties</div>
+</div>
+<div class="grp">
+<label><input type="checkbox" id="ckBig"><span class="swb"></span> Large property</label>
+<div class="hint" id="bigHint">500+ ac parcels + ATTOM value points</div>
+</div>
+<div class="grp">
+<label><input type="checkbox" id="ckMid"><span class="swm"></span> Midsize property</label>
+<div class="hint" id="midHint">250–500 ac parcels + ATTOM value points</div>
+</div>
+</div>
+<div class="hov" id="hov"><div class="hn">Hover a county</div><div style="color:#7c8b97">&mdash;</div></div></div>
+<div class="leg" id="leg"></div>
+
+<div class="card" id="sumCard">
+<div class="sumhd"><h2 id="sumh">Land Value Summary</h2>
+<div class="szTog" id="szTog">
+<button class="szb on" data-size="large" data-src="attom">Large · ATTOM 10-yr</button>
+<button class="szb" data-size="large" data-src="assess">Large · Assessment</button>
+<button class="szb" data-size="mid" data-src="attom">Midsize · ATTOM 10-yr</button>
+<button class="szb" data-size="mid" data-src="assess">Midsize · Assessment</button>
+</div></div>
+<div class="ys" id="ys"></div>
+<table><thead><tr id="th"></tr></thead><tbody id="tb"></tbody></table>
+</div>
+
+<div class="card">
+<div class="pxhead"><div><h2>Statewide Land-Value Trend</h2>
+<div class="pxsub">Median market land value per acre &middot; 500&ndash;1,200 ac parcels &middot; 2016&ndash;2025</div></div></div>
+<div class="pxhl" id="valHl"></div>
+<div id="valChart"></div>
+<div class="pxnote"><b>Preliminary sample.</b> Values are the assessor&rsquo;s <i>market</i> land value from <b>ATTOM</b>, shown as a rising envelope (TN reappraises on multi-year cycles; between-cycle greenbelt/use-value years are filtered out). Unlike the sale-based trend below (actual transactions), this reflects assessor appraisals, so the two complement each other.</div>
+</div>
+
+<div class="card">
+<div class="pxhead">
+<div><h2>Large-Parcel Sale Prices</h2>
+<div class="pxsub">Median sale price per acre, by year the parcel last sold &middot; 2016&ndash;2025</div></div>
+<div class="pxthr">
+<button class="tb on" data-t="500">500+ ac</button>
+<button class="tb" data-t="250">250+ ac</button>
+<button class="tb" data-t="100">100+ ac</button>
+</div>
+</div>
+<div class="pxhl" id="pxhl"></div>
+<div id="pxchart"></div>
+<div class="pxnote"><b>How to read this.</b> Each parcel carries only its <i>most recent</i> sale, so this plots the median price&#8209;per&#8209;acre of large parcels <i>that sold in each year</i> (a market snapshot, not a repeat&#8209;sales index). The shaded band is the 25th&ndash;75th percentile; grey bars show how many sales back each year. Source: TN Comptroller assessment data (86 counties). This is the transaction complement to the ATTOM appraisal trend above.</div>
+</div>
+
+</div>
+
+<!-- data (static ATTOM dataset) + shared component library -->
+<script src="tn_landvals_data.js"></script>
+<script src="tn_bigparcels.js"></script>
+<!-- optional: 250–500 ac county-assessment parcels for "Midsize · Assessment", built by
+     build_midparcels.py. If the file is absent the page just logs a 404 and #4 stays empty
+     (the code guards on `typeof LANDVALMIDA`), so this never breaks anything. -->
+<script src="tn_midparcels.js"></script>
+<script src="tn_shared.js"></script>
+<script src="tn_boundaries.js"></script>
+<script>
+/* =====================================================================
+   Page 1 — Land Values Historical Data (ATTOM).
+   Static sample of large parcels (500–1,200 ac), 10-year window.
+   Reuses the shared library (tn_shared.js) for the parcel engine,
+   formatters, color ramps and live watershed geometry.
+   ===================================================================== */
+const ALL='all';
+const YEARS=[2016,2017,2018,2019,2020,2021,2022,2023,2024,2025];   // past 10 years
+let yr=ALL, geo='county', size='large', showAllParcels=false;
+let pclMode=null, pclLyr=null, bigLyr=null, bigDotsLyr=null, wpclLyr=null;
+const CLICK_ZOOM=15;    // at/above this zoom, boundaries hand clicks to parcels + value dots
+
+/* ---- restrict the ATTOM sample to the 500–1,200 ac band and precompute
+        each parcel's value in each year (rising envelope) + 10-yr change ---- */
+const LV = LANDVAL.filter(p => p.ac>=500 && p.ac<=1200);
+function valAt(p,y){ let v=null; for(const e of p.s){ if(e[0]<=y) v=e[1]; else break; } return v; }  // last record <= y
+function hasYear(p,y){ for(const e of p.s){ if(e[0]===y) return true; } return false; }               // real record at y
+LV.forEach(p=>{ p.v0=valAt(p,YEARS[0]); p.vNow=valAt(p,2025);
+  p.chg10=(p.v0&&p.vNow)?Math.round((p.vNow/p.v0-1)*100):null; });
+const LVYR = LANDVALYR.filter(r=>r[0]>=YEARS[0]);   // statewide trend, windowed to last 10 years
+
+/* ---- MID-SIZE band (250–500 ac): same ATTOM 10-yr analysis, shown as a
+        toggleable overlay layer (independent of the year tabs). Populated by
+        land_values_update.py; empty until the first refresh that fetches it. ---- */
+const LM = (typeof LANDVALMID!=='undefined'?LANDVALMID:[]).filter(p=>p.ac>=250 && p.ac<500);
+LM.forEach(p=>{ p.v0=valAt(p,YEARS[0]); p.vNow=valAt(p,2025);
+  p.chg10=(p.v0&&p.vNow)?Math.round((p.vNow/p.v0-1)*100):null; });
+
+/* ---- 2026 COUNTY-ASSESSMENT mode -------------------------------------------
+   Same 500–1,200 ac band as the ATTOM sample, but valued from the county
+   ASSESSMENT_DATA (Comptroller) joined by GIS link — tax year 2026.
+   Coverage is far wider than ATTOM (1,711 parcels / 84 counties / 51 watersheds
+   vs ATTOM's 453 / 44), but it is a SINGLE SNAPSHOT: no per-year filter and no
+   10-year change. Selected with the "2026 (Assessment)" button. ------------- */
+const ASSESS='assess';
+const AV = (typeof BIGPARCELS==='undefined'?[]:BIGPARCELS)
+  .filter(r=>r[6]>0 && r[2]>=500 && r[2]<=1200)
+  .map(r=>({lat:r[0],lon:r[1],ac:r[2],own:r[3],co:r[4],gis:r[5],lmk:r[6],imp:r[7],
+            appr:r[8],assd:r[9],lu:r[11],huc:r[17],perAc:Math.round(r[6]/r[2])}));
+const isAssess = ()=> yr===ASSESS;
+const yrOf = ()=> (yr===ALL||isAssess())?2025:yr;   // 'Overall' snapshots the current (2025) ATTOM value
+const yrLabel = ()=> isAssess()?'2026':(yr===ALL?'2025':String(yr));
+// colour parcel dots against the 90th-percentile $/ac so a few extreme outliers don't flatten the ramp
+const avCap=(()=>{const s=AV.map(p=>p.perAc).sort((a,b)=>a-b);return s.length?(s[Math.floor(s.length*0.9)]||1):1;})();
+function avColor(v){ return ramp(VSEQ, Math.min(1, Math.sqrt(v/avCap))); }
+
+/* ---- parcel-size band for the county analysis (choropleth + stats + summary table).
+        'large' = 500–1,200 ac, 'mid' = 250–500 ac. Applied to BOTH calculations:
+        the ATTOM year views (LV / LM) and the 2026 county-assessment view (AV / AV_MID).
+        The assessment source (BIGPARCELS) only carries 500+ ac parcels, so the
+        midsize+assessment combination has no data (AV_MID is intentionally empty). ---- */
+// Midsize (250–500 ac) COUNTY-ASSESSMENT parcels for "Midsize · Assessment" (#4).
+// Comes from tn_midparcels.js (LANDVALMIDA), built by build_midparcels.py from your
+// parcel data — the same TN Comptroller source as the large band, just the 250–500 ac
+// slice. Empty until that file is generated. Normalized to the AV shape used below.
+const AV_MID = (typeof LANDVALMIDA!=='undefined' ? LANDVALMIDA : [])
+  .filter(p=>p && p.ac>=250 && p.ac<500 && ((p.perAc>0) || (p.lmk>0)))
+  .map(p=>({lat:p.lat, lon:p.lon, ac:p.ac, own:p.own||'', co:p.co||'', huc:p.huc||'',
+            lmk:p.lmk||Math.round((p.perAc||0)*p.ac), imp:p.imp||0, appr:p.appr||0, assd:p.assd||0,
+            lu:p.lu||'', perAc:p.perAc||Math.round((p.lmk||0)/(p.ac||1))}));
+function attomSrc(){ return size==='mid' ? LM : LV; }
+function assessSrc(){ return size==='mid' ? AV_MID : AV; }
+function curSrc(){ return isAssess() ? assessSrc() : attomSrc(); }
+function bandLabel(){ return size==='mid' ? '250–500 ac' : '500–1,200 ac'; }
+function sizeName(){ return size==='mid' ? 'Midsize' : 'Large'; }
+
+const map = L.map('map',{scrollWheelZoom:true}).setView([35.83,-86.2],7);
+
+/* ---------- switchable base maps ---------- */
+const ATTRIB='&copy; OpenStreetMap &copy; CARTO | Boundaries: TN GIS | Land value: ATTOM';
+// "Streets": labeled base that shows city names + highways/roads (default)
+const baseStreets=L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+   {attribution:ATTRIB,maxZoom:19});
+// "Light": clean, label-free base (best for reading the color choropleth)
+const baseLight=L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png',
+   {attribution:ATTRIB,maxZoom:19});
+// "Satellite": aerial imagery
+const baseSat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+   {attribution:'Imagery &copy; Esri, Maxar, Earthstar Geographics',maxZoom:19});
+baseStreets.addTo(map);   // default so cities + highways are visible
+
+// road & place labels that stay ON TOP of the data (optional overlay, on by default)
+map.createPane('labels'); map.getPane('labels').style.zIndex=490; map.getPane('labels').style.pointerEvents='none';
+const labelsOv=L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png',
+   {pane:'labels',maxZoom:19,opacity:.9});
+
+/* ---------- Tennessee state border (dissolved from the county polygons) ---------- */
+map.createPane('stateln'); map.getPane('stateln').style.zIndex=485; map.getPane('stateln').style.pointerEvents='none';
+const tnBorder = (typeof TNSTATE!=='undefined') ? L.layerGroup([
+  L.geoJSON(TNSTATE,{pane:'stateln',interactive:false,style:{color:'#ffffff',weight:5,opacity:.55}}),   // soft white casing for contrast
+  L.geoJSON(TNSTATE,{pane:'stateln',interactive:false,style:{color:'#26374a',weight:2.4,opacity:.9}})    // crisp state outline
+]) : null;
+if(tnBorder) tnBorder.addTo(map);
+
+const overlays={'Road & place labels on top':labelsOv};
+if(tnBorder) overlays['Tennessee border']=tnBorder;
+L.control.layers(
+  {'Streets (cities & highways)':baseStreets,'Light (clean)':baseLight,'Satellite':baseSat},
+  overlays,
+  {position:'topright',collapsed:true}
+).addTo(map);
+
+/* ---------- live zoom-level readout ---------- */
+const zoomBox=L.control({position:'bottomleft'});
+zoomBox.onAdd=function(){ const d=L.DomUtil.create('div','zoombox');
+  d.style.cssText='background:rgba(255,255,255,.92);padding:4px 9px;border-radius:6px;'+
+    'font:600 12.5px system-ui,sans-serif;color:#0f3245;box-shadow:0 1px 4px rgba(0,0,0,.25);'+
+    'border:1px solid rgba(15,50,69,.15)';
+  d.innerHTML='Zoom '+map.getZoom(); this._d=d; return d; };
+zoomBox.addTo(map);
+map.on('zoomend',()=>{ if(zoomBox._d) zoomBox._d.innerHTML='Zoom '+map.getZoom(); });
+
+/* ---------- median + aggregation by county / watershed for a given year ---------- */
+function valMed(a){ a=a.slice().sort((x,y)=>x-y); const n=a.length; return n?(n%2?a[(n-1)/2]:Math.round((a[n/2-1]+a[n/2])/2)):0; }
+function unitAgg(byW,y){
+  if(y===ASSESS){                      // 2026 assessment: median land-market $/ac, no 10-yr change
+    const g={};
+    assessSrc().forEach(p=>{ const k=byW?p.huc:p.co; if(!k) return; (g[k]=g[k]||{v:[],a:[]}); g[k].v.push(p.perAc); g[k].a.push(p.ac); });
+    const out={}; for(const k in g) out[k]={n:g[k].v.length, med:valMed(g[k].v), chg:null, acmed:valMed(g[k].a)};
+    return out;
+  }
+  const yy=(y===ALL)?2025:y, g={};
+  attomSrc().forEach(p=>{ const v=valAt(p,yy); if(v==null) return; const k=byW?p.huc:p.co; if(!k) return;
+    (g[k]=g[k]||{vs:[],cs:[]}); g[k].vs.push(v); if(p.chg10!=null) g[k].cs.push(p.chg10); });
+  const out={}; for(const k in g){ out[k]={n:g[k].vs.length, med:valMed(g[k].vs), chg:g[k].cs.length?valMed(g[k].cs):null}; }
+  return out;
+}
+let aggData={}, aggMax=1;
+function valColor(c){ if(c==null) return '#9aa7b2'; return c>=100?'#0b7a3b':c>=40?'#2f9e50':c>=10?'#86c98a':c>-10?'#e6b84d':'#c0392b'; }
+function valFillCol(v){ return v ? ramp(VSEQ, Math.sqrt(v/aggMax)) : '#f2f4f6'; }
+
+/* ---------- parcels-on fade (so parcel lines read when zoomed in) ---------- */
+function pclOn(){ return document.getElementById('ckPcl').checked; }
+function anyPclOn(){ return document.getElementById('ckPcl').checked || document.getElementById('ckBig').checked || document.getElementById('ckMid').checked; }
+
+/* ================= county layer (filled choropleth / outline) ================= */
+function countyChoro(f){ const a=aggData[f.properties.COUNTY];
+  const faded = anyPclOn() && map.getZoom()>=PCL_MINZ;
+  return {color:'#c65a1e',weight:faded?0:1,opacity:faded?0:.9,fill:true,fillColor:valFillCol(a&&a.med),fillOpacity:faded?0:(a?.85:.25)}; }   // sienna border kept even when filled
+function countyOutline(f){ return {fill:false,weight:1,color:'#c65a1e',opacity:.9}; }   // warm sienna, thin, solid
+function countyStyle(f){ return geo==='county' ? countyChoro(f) : countyOutline(f); }
+const gj=L.geoJSON(GEO,{style:countyStyle,onEachFeature:(f,l)=>{
+  const n=f.properties.COUNTY;
+  l.on({
+    mouseover:e=>{ if(geo!=='county') return; e.target.setStyle({weight:2.6,color:'#0f3245'}); if(!pclOn()) e.target.bringToFront(); hov(n); },
+    mouseout:e=>{ e.target.setStyle(countyStyle(e.target.feature)); },
+    click:e=>{ if(geo!=='county') return;
+      if(map.getZoom()>=CLICK_ZOOM) return;                        // hand off to parcels/dots
+      if(pclOn() && pclMode==='local' && map.getZoom()>=PCL_MINZ) return;
+      valAggPopup(aggData[n], n+' County', e.latlng); }
+  });
+}}).addTo(map);
+function hov(n){
+  const a=aggData[n], h=document.getElementById('hov'), yy=yrOf();
+  if(!a){ h.innerHTML='<div class="hn">'+n+' County</div><div style="color:#7c8b97">No '+(isAssess()?'assessment':'ATTOM')+' large-parcel data</div>'; return; }
+  h.innerHTML='<div class="hn">'+n+' County</div>'+
+    '<div style="font-size:19px;font-weight:700;color:#0f3245">'+vMoney(a.med)+'<span style="font-size:12px;color:#7c8b97">/ac</span></div>'+
+    '<div style="font-size:11.5px;color:#7c8b97;margin-bottom:2px">median land value · '+yrLabel()+(isAssess()?' assessment':'')+'</div>'+
+    '<div style="font-weight:600">'+a.n+' large parcel'+(a.n===1?'':'s')+(a.chg!=null?' · <span style="color:'+(a.chg>=0?'#1a7f4b':'#b8342a')+'">'+(a.chg>=0?'+':'')+a.chg+'% 10-yr</span>':'')+'</div>';
+}
+
+/* ================= watershed layer (filled light / dashed outline) ================= */
+let wsLyr=null, wsBuilding=false, wsNameByHuc={};
+function wsChoro(f){ const a=aggData[wsHucOf(f)];
+  return {color:'#1668c0',weight:1.3,opacity:.9,dashArray:'5,4',fill:true,fillColor:valFillCol(a&&a.med),fillOpacity:a?.5:.16}; }   // blue dashed border kept even when filled
+function wsOutline(f){ return {fill:false,weight:1.3,color:'#1668c0',opacity:.9,dashArray:'5,4'}; }   // cool blue, thin, dashed
+function wsStyleFor(f){ return geo==='wshed' ? wsChoro(f) : wsOutline(f); }
+function wsEach(f,l){
+  const nm=wsNameOf(f), huc=wsHucOf(f);
+  l.bindTooltip('<b>'+esc(nm)+'</b>'+(aggData[huc]?'':' · no sample parcels'),{sticky:true,className:'pclbox'});
+  l.on('click',()=>{ if(geo!=='wshed') return;
+    if(map.getZoom()>=CLICK_ZOOM) return;                          // hand off to parcels/dots
+    valAggPopup(aggData[huc], nm, l.getBounds().getCenter()); });
+  l.on('mouseover',e=>{ if(geo==='wshed') e.target.setStyle({weight:2.4,color:'#0f3245'}); });
+  l.on('mouseout', e=>e.target.setStyle(wsStyleFor(f)));
+}
+function ensureWs(){
+  if(wsLyr){ if(!map.hasLayer(wsLyr)) map.addLayer(wsLyr); return; }
+  if(wsBuilding) return;
+  wsBuilding=true;
+  fetchWatershedGeom().then(d=>{
+    d.features.forEach(f=>{ wsNameByHuc[wsHucOf(f)]=wsNameOf(f); });
+    wsLyr=L.geoJSON(d,{style:wsStyleFor,onEachFeature:wsEach});
+    map.addLayer(wsLyr); wsBuilding=false;
+    refresh();                          // re-run now that geometry + names exist (guarded, no re-fetch)
+  }).catch(()=>{ wsBuilding=false; });
+}
+function valAggPopup(a,name,ll){
+  if(!a){ return; }
+  const yy=isAssess()?'2026 assessment':(yr===ALL?'current (2025)':yr);
+  L.popup({className:'pclbox',maxWidth:240}).setLatLng(ll).setContent(
+    '<div style="font:12px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;min-width:190px">'+
+    '<div style="font-weight:700;color:#0f3245;margin-bottom:4px">'+esc(name)+'</div>'+
+    '<div class="pr"><span>Large parcels here</span><b>'+a.n+'</b></div>'+
+    '<div class="pr"><span>Median land value ('+yy+')</span><b>'+vMoney(a.med)+'/ac</b></div>'+
+    (a.chg!=null?'<div class="pr"><span>Median 10-yr change</span><span style="color:'+(a.chg>=0?'#1a7f4b':'#b8342a')+'">'+(a.chg>=0?'+':'')+a.chg+'%</span></div>':'')+
+    (isAssess()?'<div style="color:#98a6b2;font-size:10.5px;margin-top:4px">County assessment · no 10-yr history</div>':'')+
+    '</div>').openOn(map);
+}
+
+/* ================= ATTOM value dots (the year-filterable point layer) =================
+   These are the "green points from ATTOM" for the LARGE band (LANDVAL). They are now
+   bundled into the "Large property" layer — added to the map only when that layer is on
+   (all layers start off). The midsize band gets its own point layer (midDotLyr) below. */
+const valLyr = L.layerGroup();
+function valSpark(s){
+  if(!s.length) return '';
+  const W=160,H=38,pad=3, xs=s.map(p=>p[0]), y1=Math.max.apply(null,s.map(p=>p[1]))||1;
+  const x0=Math.min.apply(null,xs), x1=Math.max.apply(null,xs);
+  const X=y=>pad+(W-2*pad)*((y-x0)/((x1-x0)||1)), Y=v=>H-pad-(H-2*pad)*(v/y1);
+  let d=''; s.forEach((p,i)=>{ d+=(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)+' '; });
+  return '<svg width="'+W+'" height="'+H+'" style="display:block;margin-top:5px">'
+    +'<path d="'+d+'" fill="none" stroke="#0b7a3b" stroke-width="1.6"/>'
+    +'<circle cx="'+X(x1).toFixed(1)+'" cy="'+Y(s[s.length-1][1]).toFixed(1)+'" r="2.5" fill="#0b7a3b"/></svg>';
+}
+function valPopup(p,yy){
+  const v=valAt(p,yy), up=(p.chg10==null)?true:p.chg10>=0;
+  const swin=p.s.filter(e=>e[0]>=YEARS[0]);
+  return '<div style="font:12px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;min-width:200px">'
+    +'<div style="font-weight:700;color:#0f3245;margin-bottom:3px">'+esc(p.own||'Parcel')+'</div>'
+    +'<div style="color:#6b7680;margin-bottom:5px">'+esc(p.co)+' County · '+p.ac.toLocaleString()+' acres</div>'
+    +'<div>Land value ('+yy+'): <b>'+vMoney(v)+'/ac</b></div>'
+    +(p.chg10!=null?'<div>Since '+YEARS[0]+': <span style="color:'+(up?'#1a7f4b':'#b8342a')+';font-weight:700">'+(up?'▲ +':'▼ ')+p.chg10+'%</span> (from '+vMoney(p.v0)+'/ac)</div>':'')
+    +valSpark(swin)
+    +'<div style="color:#98a6b2;font-size:10.5px;margin-top:4px">Assessor market land value · ATTOM</div></div>';
+}
+function assessPopup(p){
+  const total=(p.lmk||0)+(p.imp||0);
+  return '<div style="font:12px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;min-width:205px">'
+    +'<div style="font-weight:700;color:#0f3245;margin-bottom:3px">'+esc(p.own||'Parcel')+'</div>'
+    +'<div style="color:#6b7680;margin-bottom:5px">'+esc(p.co)+' County · '+p.ac.toLocaleString()+' acres'+(p.lu?' · '+esc(p.lu):'')+'</div>'
+    +'<div class="pr"><span>Land market value</span><b>'+vMoney(p.lmk)+'</b></div>'
+    +'<div class="pr"><span>Land $/acre</span><b>'+vMoney(p.perAc)+'/ac</b></div>'
+    +(p.imp>0?'<div class="pr"><span>Building value</span><b>'+vMoney(p.imp)+'</b></div>':'')
+    +(p.imp>0?'<div class="pr"><span>Total market value</span><b>'+vMoney(total)+'</b></div>':'')
+    +(p.appr>0?'<div class="pr"><span>Appraised (tax)</span><b>'+vMoney(p.appr)+'</b></div>':'')
+    +(p.assd>0?'<div class="pr"><span>Assessed</span><b>'+vMoney(p.assd)+'</b></div>':'')
+    +'<div style="color:#98a6b2;font-size:10.5px;margin-top:5px">TN county assessment (Comptroller) · tax year 2026</div></div>';
+}
+function drawValPoints(){
+  valLyr.clearLayers();
+  if(isAssess()){
+    // 2026 snapshot: every assessment parcel is shown (no year filter applies)
+    AV.forEach(p=>{
+      L.circleMarker([p.lat,p.lon],{radius:5,fillColor:avColor(p.perAc),color:'#fff',weight:1,opacity:.95,fillOpacity:.9,pane:'markerPane'})
+        .addTo(valLyr).on('click',e=>{ L.popup({className:'pclbox',maxWidth:300}).setLatLng(e.latlng).setContent(assessPopup(p)).openOn(map); });
+    });
+    return AV.length;
+  }
+  const yy=yrOf(); let n=0;
+  LV.forEach(p=>{
+    // Default: a specific year shows only parcels with a real ATTOM record that year.
+    // "Show All Parcels" (or Overall) plots every parcel regardless of the year filter.
+    const showAll = showAllParcels || yr===ALL;
+    if(yr!==ALL && !showAll && !hasYear(p,yy)) return;
+    let v=valAt(p,yy);
+    if(v==null){ if(showAll && p.s.length) v=p.s[0][1]; else return; }   // fall back to earliest known value
+    n++;
+    L.circleMarker([p.lat,p.lon],{radius:5.5,fillColor:valColor(p.chg10),color:'#fff',weight:1,opacity:.95,fillOpacity:.85,pane:'markerPane'})
+      .addTo(valLyr).on('click',e=>{ L.popup({className:'pclbox',maxWidth:300}).setLatLng(e.latlng).setContent(valPopup(p,yy)).openOn(map); });
+  });
+  return n;
+}
+
+/* Midsize ATTOM value points (LANDVALMID), colored by 10-year change — the "green
+   points from ATTOM" for the 250–500 ac band. Bundled into the "Midsize property"
+   layer. Not year-filtered (they carry the full 10-yr series in their popup). */
+const midDotLyr = L.layerGroup();
+function drawMidDots(){
+  midDotLyr.clearLayers();
+  if(isAssess()){                                   // Midsize · Assessment: 250–500 ac county-assessment parcels (populated)
+    AV_MID.forEach(p=>{
+      L.circleMarker([p.lat,p.lon],{radius:4.5,fillColor:avColor(p.perAc),color:'#fff',weight:1,opacity:.95,fillOpacity:.9,pane:'markerPane'})
+        .addTo(midDotLyr).on('click',e=>{ L.popup({className:'pclbox',maxWidth:300}).setLatLng(e.latlng).setContent(assessPopup(p)).openOn(map); });
+    });
+    return AV_MID.length;
+  }
+  LM.forEach(p=>{                                    // Midsize · ATTOM 10-yr: green ATTOM points (empty until the midsize fetch is run)
+    L.circleMarker([p.lat,p.lon],{radius:4.5,fillColor:valColor(p.chg10),color:'#fff',weight:1,opacity:.95,fillOpacity:.85,pane:'markerPane'})
+      .addTo(midDotLyr).on('click',e=>{ L.popup({className:'pclbox',maxWidth:300}).setLatLng(e.latlng).setContent(valPopup(p,2025)).openOn(map); });
+  });
+  return LM.length;
+}
+
+/* ================= stats + summary table ================= */
+function valStats(){
+  if(isAssess()){   // 2026 snapshot: no change/appreciation tiles — show scale + coverage instead
+    const src=assessSrc();
+    const med=valMed(src.map(p=>p.perAc));
+    const nCo=new Set(src.map(p=>p.co)).size, nW=new Set(src.map(p=>p.huc).filter(Boolean)).size;
+    const totLand=src.reduce((a,p)=>a+p.lmk,0), totAc=src.reduce((a,p)=>a+p.ac,0);
+    const cmp=v=> v>=1e9?('$'+(v/1e9).toFixed(2)+'B') : v>=1e6?('$'+(v/1e6).toFixed(1)+'M') : vMoney(v);
+    document.getElementById('stats').innerHTML=
+      '<div class="st"><div class="k">Parcels in Sample</div><div class="v">'+src.length.toLocaleString()+'</div><div class="d fl">'+bandLabel()+' · assessment</div></div>'+
+      '<div class="st"><div class="k">Median Land Value</div><div class="v">'+vMoney(med)+'</div><div class="d fl">$/ac · tax year 2026</div></div>'+
+      '<div class="st"><div class="k">Total Land Value</div><div class="v">'+cmp(totLand)+'</div><div class="d fl">market value, all sample</div></div>'+
+      '<div class="st"><div class="k">Acres Covered</div><div class="v">'+Math.round(totAc).toLocaleString()+'</div><div class="d fl">acres in sample</div></div>'+
+      '<div class="st"><div class="k">Coverage</div><div class="v">'+nCo+'</div><div class="d fl">counties · '+nW+' watersheds</div></div>';
+    return;
+  }
+  const yy=yrOf(); const src=attomSrc();
+  const vals=src.map(p=>valAt(p,yy)).filter(v=>v!=null);
+  const med=valMed(vals);
+  const chgs=src.map(p=>p.chg10).filter(v=>v!=null); const medChg=valMed(chgs);
+  const nCo=new Set(src.map(p=>p.co)).size, nW=new Set(src.map(p=>p.huc).filter(Boolean)).size;
+  const up=chgs.filter(c=>c>0).length;
+  document.getElementById('stats').innerHTML=
+    '<div class="st"><div class="k">Parcels in Sample</div><div class="v">'+src.length+'</div><div class="d fl">'+bandLabel()+' · ATTOM</div></div>'+
+    '<div class="st"><div class="k">Median Land Value</div><div class="v">'+vMoney(med)+'</div><div class="d fl">$/ac · '+(yr===ALL?'2025':yy)+'</div></div>'+
+    '<div class="st"><div class="k">10-Yr Change</div><div class="v '+(medChg>=0?'up':'dn')+'">'+(medChg>=0?'+':'')+medChg+'%</div><div class="d fl">median, 2016→2025</div></div>'+
+    '<div class="st"><div class="k">Parcels Appreciating</div><div class="v up">'+up+'</div><div class="d fl">of '+chgs.length+' with history</div></div>'+
+    '<div class="st"><div class="k">Coverage</div><div class="v">'+nCo+'</div><div class="d fl">counties · '+nW+' watersheds</div></div>';
+}
+function hdr(cols){ document.getElementById('th').innerHTML=cols.map((c,i)=>
+  '<th'+(i===0?'':(i===2?' style="width:130px"':' class="n"'))+'>'+c+'</th>').join(''); }
+function valTable(){
+  const byW=(geo==='wshed'), yy=yrOf();
+  document.getElementById('sumh').textContent=(isAssess()?'2026 Assessment':(yr===ALL?'10-Year Overall':yr))+' '+sizeName()+' Land Values by '+(byW?'Watershed':'County');
+  const ylab=isAssess()?'2026 assessment':(yr===ALL?'current (2025)':yr);
+  const srcLen=curSrc().length;
+  document.getElementById('ys').innerHTML='<h3>'+sizeName()+' parcels ('+bandLabel()+') · '+(isAssess()?'2026 assessment · ':(yr===ALL?'2016–2025 · ':yr+' · '))+(byW?'by watershed':'by county')+'</h3>'+
+    (isAssess()
+      ? (size==='mid'
+          ? '<p><b>No 250–500 ac assessment data loaded yet.</b> Run against parcel data to generate (the 250–500 ac slice of the same TN county-assessment source as the large band) and this table fills in. Meanwhile, switch to <b>Large</b> or <b>Midsize · ATTOM</b>.</p>'
+          : '<p>Median <b>land market value per acre</b> for the <b>'+srcLen.toLocaleString()+'</b> large parcels (500–1,200 ac) carrying a value in the <b>county assessment</b> data (Comptroller, tax year 2026), grouped by '+(byW?'HUC8 basin':'county')+'. This reaches far more ground than the ATTOM sample, but it is a single snapshot, so there is no ten-year change.</p>')
+      : (srcLen===0
+          ? '<p>No <b>midsize (250–500 ac)</b> ATTOM parcels loaded yet — to fetch the midsize band and this table fills in. Meanwhile, switch to <b>Large</b>.</p>'
+          : '<p>Median assessor market land value per acre for the <b>'+srcLen+'</b> '+sizeName().toLowerCase()+' parcels ('+bandLabel()+') in the ATTOM sample, grouped by '+(byW?'HUC8 basin':'county')+' and ranked by median '+ylab+' value. Dot color on the map shows each parcel&rsquo;s ten-year change.</p>'));
+  const rows=Object.keys(aggData).map(k=>({k, name:byW?(wsNameByHuc[k]||k):k, n:aggData[k].n, med:aggData[k].med, chg:aggData[k].chg, acmed:aggData[k].acmed}))
+    .filter(r=>r.med>0).sort((a,b)=>b.med-a.med).slice(0,15);
+  const mx=Math.max.apply(null,rows.map(r=>r.med).concat([1]));
+  document.getElementById('tb').innerHTML= rows.length ? rows.map(r=>{
+    // last column: 10-yr change for ATTOM modes; median parcel size for the 2026 snapshot
+    const ct=isAssess() ? '<span class="fl">'+Math.round(r.acmed||0).toLocaleString()+' ac</span>'
+           : (r.chg==null?'<span class="fl">&mdash;</span>':(r.chg>=0?'<span class="chg up">+'+r.chg+'%</span>':'<span class="chg dn">'+r.chg+'%</span>'));
+    return '<tr onclick="flyUnit('+"'"+String(r.k).replace(/'/g,"\\'")+"'"+','+byW+')"><td><b>'+esc(r.name)+'</b></td>'+
+      '<td class="n">'+vMoney(r.med)+'</td>'+
+      '<td><div class="bar" style="width:'+(r.med/mx*100)+'%;background:#9c5314"></div></td>'+
+      '<td class="n">'+r.n+'</td><td class="n">'+ct+'</td></tr>';
+  }).join('') : '<tr><td colspan="5" style="color:#98a6b2;padding:14px 6px">No '+sizeName().toLowerCase()+' ('+bandLabel()+') parcels loaded'+(isAssess()&&size==='mid'?' — a 250–500 ac assessment dataset hasn\'t been added yet (see README)':'')+'.</td></tr>';
+  hdr(['Rank by '+(byW?'Watershed':'County'),'Median $/ac','Value','Parcels', isAssess()?'Median Size':'10-Yr Chg']);
+}
+function flyUnit(k,byW){
+  // fly to the centroid of the sample parcels in this unit, then open its aggregate popup
+  const pts=curSrc().filter(p=>(byW?p.huc:p.co)===k);
+  if(!pts.length) return;
+  const lat=pts.reduce((a,p)=>a+p.lat,0)/pts.length, lon=pts.reduce((a,p)=>a+p.lon,0)/pts.length;
+  map.flyTo([lat,lon],10,{duration:.8});
+  setTimeout(()=>valAggPopup(aggData[k], byW?(wsNameByHuc[k]||k):(k+' County'), [lat,lon]),850);
+}
+function valLegend(){
+  const byW=geo==='wshed', unit=byW?'watershed':'county';
+  const other = byW? '<div class="li"><span class="swco"></span> County outline (not filled)</div>'
+                   : '<div class="li"><span class="swws"></span> Watershed outline (not filled)</div>';
+  const yy=isAssess()?'2026 assessment':(yr===ALL?'current (2025)':yr);
+  const allNote = showAllParcels ? ' · <b>all parcels shown</b>' : (yr===ALL?'':' · '+yr+' records only');
+  // green ATTOM value points appear only for the size layers that are toggled on
+  const bigOn = document.getElementById('ckBig').checked;
+  const dotNote = !bigOn ? ''
+    : (isAssess()
+        ? '<div class="li"><span style="color:#9c5314;font-weight:700">&#9679;</span> large parcel · color = land $/ac · '+AV.length.toLocaleString()+' parcels</div>'
+        : '<div class="li"><span style="color:#0b7a3b;font-weight:700">&#9679;</span> large parcel (500–1,200 ac) · color = 10-yr change'+allNote+'</div>');
+  const midNote = !midOn() ? ''
+    : (isAssess() && AV_MID.length)
+        ? '<div class="li"><span style="color:#9c5314;font-weight:700">&#9679;</span> midsize parcel (250–500 ac) · color = land $/ac · '+AV_MID.length.toLocaleString()+' parcels</div>'
+    : (LM.length)
+        ? '<div class="li"><span style="color:#0b7a3b;font-weight:700">&#9679;</span> midsize parcel (250–500 ac) · color = 10-yr change · '+LM.length.toLocaleString()+'</div>'
+        : '<div class="li"><span style="display:inline-block;width:15px;height:9px;border:1.6px solid #0d9488;background:rgba(13,148,136,.20);vertical-align:0"></span> midsize parcel shape (250–500 ac) · click for detail</div>';
+  document.getElementById('leg').innerHTML=
+    '<div class="li"><span>Lower</span><div class="ramp">'+VSEQ.map(c=>'<div style="background:'+c+'"></div>').join('')+'</div><span>Higher land $/ac</span></div>'+
+    '<div class="li"><div class="sw" style="background:#f2f4f6"></div>No '+(isAssess()?'assessment':'ATTOM')+' data</div>'+ other + dotNote + midNote +
+    '<div class="li" style="margin-left:auto">Fill = median '+yy+' land value $/ac by '+unit+'</div>';
+}
+
+/* ================= statewide trend + sale-price charts ================= */
+function renderValTrend(){
+  const d=LVYR; if(!d||!d.length) return;
+  const W=760,H=250,mB=40,mL=64,mR=16,mT=18, pT=mT,pBot=H-mB,pL=mL,pR=W-mR,pw=pR-pL,ph=pBot-pT;
+  let ymax=0; d.forEach(r=>ymax=Math.max(ymax,r[1])); ymax=Math.ceil(ymax/500)*500;
+  const n=d.length, xAt=i=>pL+(n<2?pw/2:pw*i/(n-1)), yAt=v=>pBot-ph*(v/ymax), step=niceStep(ymax);
+  let grid='',ylab='';
+  for(let v=0;v<=ymax+1;v+=step){const y=yAt(v);grid+='<line x1="'+pL+'" y1="'+y.toFixed(1)+'" x2="'+pR+'" y2="'+y.toFixed(1)+'" stroke="#e8edf1"/>';ylab+='<text x="'+(pL-8)+'" y="'+(y+3.5).toFixed(1)+'" text-anchor="end" font-size="11" fill="#98a6b2">$'+v.toLocaleString()+'</text>';}
+  let line='',dots='',xl='';
+  d.forEach((r,i)=>{const x=xAt(i),y=yAt(r[1]);line+=(line?' L':'M')+x.toFixed(1)+' '+y.toFixed(1);dots+='<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.4" fill="#0b7a3b"/>';xl+='<text x="'+x.toFixed(1)+'" y="'+(pBot+16)+'" text-anchor="middle" font-size="10.5" fill="#41525f">'+r[0]+'</text>';});
+  document.getElementById('valChart').innerHTML='<svg viewBox="0 0 '+W+' '+H+'" xmlns="http://www.w3.org/2000/svg" font-family="inherit">'
+    +'<text x="'+pL+'" y="12" font-size="11" fill="#98a6b2">Median market land value $/acre · '+LV.length+' parcels</text>'
+    +grid+ylab+'<path d="'+line+'" fill="none" stroke="#0b7a3b" stroke-width="2.5"/>'+dots+xl+'</svg>';
+  const first=d[0][1],last=d[d.length-1][1],up=last>=first,pct=Math.round((last/first-1)*100);
+  document.getElementById('valHl').innerHTML='<span style="color:'+(up?'#1a7f4b':'#b8342a')+';font-weight:700;font-size:15px">'+(up?'▲':'▼')+' '+(up?'Up':'Down')+' '+Math.abs(pct)+'%</span> in market land value, '+d[0][0]+'–'+d[d.length-1][0]+' — median <b>'+vMoney(first)+'/ac</b> → <b>'+vMoney(last)+'/ac</b> across '+LV.length+' large parcels.';
+}
+let curThr=500;
+function renderPrice(){
+  const data=LANDPX[curThr], W=760, H=384, mL=68, mR=16, mT=22, pB=90;
+  const pT=mT, pBot=H-pB, pL=mL, pR=W-mR, pw=pR-pL, ph=pBot-pT, n=data.length;
+  let ymax=0; data.forEach(d=>{ if(d.p75) ymax=Math.max(ymax,d.p75); });
+  ymax=Math.ceil(ymax/1000)*1000;
+  const xAt=i=> pL + (n<2?pw/2:pw*i/(n-1));
+  const yAt=v=> pBot - ph*(v/ymax);
+  const step=niceStep(ymax);
+  let grid='', ylab='';
+  for(let v=0; v<=ymax+1; v+=step){ const y=yAt(v);
+    grid+=`<line x1="${pL}" y1="${y.toFixed(1)}" x2="${pR}" y2="${y.toFixed(1)}" stroke="#e8edf1"/>`;
+    ylab+=`<text x="${pL-8}" y="${(y+3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="#98a6b2">$${v.toLocaleString()}</text>`; }
+  let top='', bot='';
+  data.forEach((d,i)=>{ if(d.p75!=null) top+=(top?' L':'M')+xAt(i).toFixed(1)+' '+yAt(d.p75).toFixed(1); });
+  for(let i=n-1;i>=0;i--){ const d=data[i]; if(d.p25!=null) bot+=' L'+xAt(i).toFixed(1)+' '+yAt(d.p25).toFixed(1); }
+  const band=`<path d="${top}${bot} Z" fill="rgba(22,70,95,.10)"/>`;
+  let line='', dots='';
+  data.forEach((d,i)=>{ if(d.med!=null){ const x=xAt(i),y=yAt(d.med); line+=(line?' L':'M')+x.toFixed(1)+' '+y.toFixed(1);
+    dots+=`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.6" fill="#16465f"/>`; } });
+  const mline=`<path d="${line}" fill="none" stroke="#16465f" stroke-width="2.5"/>`;
+  let xl='', cb=''; const cmax=Math.max.apply(null,data.map(d=>d.n)), cbTop=pBot+22, cbH=34, cbBase=cbTop+cbH;
+  data.forEach((d,i)=>{ const x=xAt(i);
+    xl+=`<text x="${x.toFixed(1)}" y="${(pBot+16).toFixed(1)}" text-anchor="middle" font-size="11" fill="#41525f" font-weight="600">${d.y}</text>`;
+    const bh=cmax?cbH*(d.n/cmax):0;
+    cb+=`<rect x="${(x-9).toFixed(1)}" y="${(cbBase-bh).toFixed(1)}" width="18" height="${bh.toFixed(1)}" rx="1.5" fill="#c3d2db"/>`;
+    cb+=`<text x="${x.toFixed(1)}" y="${(cbBase+12).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#98a6b2">${d.n}</text>`; });
+  document.getElementById('pxchart').innerHTML=
+    `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="inherit">`+
+    `<text x="${pL}" y="13" font-size="11" fill="#98a6b2">Median $/acre &middot; shaded band = 25th–75th percentile</text>`+
+    `<text x="${pL-8}" y="${(cbTop+cbH/2+3).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#98a6b2">sales</text>`+
+    grid+ylab+band+mline+dots+xl+cb+`</svg>`;
+  const meds=data.filter(d=>d.med!=null).map(d=>d.med);
+  const first=valMed(meds.slice(0,3)), last=valMed(meds.slice(-3)), up=last>=first, pct=Math.round((last/first-1)*100);
+  document.getElementById('pxhl').innerHTML=
+    `<span style="color:${up?'#1a7f4b':'#b8342a'};font-weight:700;font-size:15px">${up?'▲':'▼'} ${up?'Up':'Down'} ${Math.abs(pct)}%</span> `+
+    `over the decade for <b>${curThr}+ acre</b> parcels &mdash; median <b>$${first.toLocaleString()}/ac</b> (2016–18) → <b>$${last.toLocaleString()}/ac</b> (2023–25).`;
+}
+
+/* ================= Target Watershed Parcels (500–1,200 ac in Caney/Old Hickory/Stones) ================= */
+const WCOL={'Caney':'#0f766e','Old Hickory':'#b45309','Stones':'#7c3aed'};
+function wpMoneyL(v){v=Number(v);return v>0?'$'+v.toLocaleString('en-US'):'—';}
+function wpAcL(v){v=Number(v);return v>0?v.toLocaleString('en-US',{maximumFractionDigits:1})+' ac':'—';}
+function wpSpark(s){
+  if(!s||s.length<2) return '';
+  const ys=s.map(d=>d[0]), vs=s.map(d=>d[1]);
+  const y0=ys[0], y1=ys[ys.length-1], v0=vs[0], v1=vs[vs.length-1];
+  const mn=Math.min.apply(null,vs), mx=Math.max.apply(null,vs), W=150,H=34,pad=3;
+  const sx=i=>pad+(W-2*pad)*(ys[i]-y0)/((y1-y0)||1);
+  const sy=v=>H-pad-(H-2*pad)*(v-mn)/((mx-mn)||1);
+  let d='';for(let i=0;i<vs.length;i++)d+=(i?'L':'M')+sx(i).toFixed(1)+' '+sy(vs[i]).toFixed(1);
+  const up=v1>=v0, col=up?'#0f766e':'#b8342a';
+  const pct=v0?Math.round((v1/v0-1)*100):0;
+  return '<div style="margin-top:6px;padding-top:6px;border-top:1px solid #e6eaee">'
+    +'<div style="color:#6b7680;font-size:10.5px;margin-bottom:2px">ATTOM market land value ($/ac)</div>'
+    +'<svg width="'+W+'" height="'+H+'" style="display:block">'
+    +'<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="1.6"/>'
+    +'<circle cx="'+sx(vs.length-1)+'" cy="'+sy(v1)+'" r="2.3" fill="'+col+'"/></svg>'
+    +'<div style="font-size:11px;margin-top:1px"><b>'+wpMoneyL(v0)+'</b>/ac ('+y0+') → <b>'+wpMoneyL(v1)+'</b>/ac ('+y1+') '
+    +'<span style="color:'+col+';font-weight:700">'+(up?'▲':'▼')+' '+Math.abs(pct)+'%</span></div></div>';
+}
+function wpPopup(p){
+  const owner=esc(p.own||'')+(p.own2?' / '+esc(p.own2):'');
+  const rows=[
+    ['Watershed', '<b style="color:'+(WCOL[p.wname]||'#333')+'">'+esc(p.wname)+'</b> · '+esc(p.co)+' Co.'],
+    ['Situs',     esc(p.addr||'—')],
+    ['Mailing',   esc(p.maddr||'—')],
+    ['Parcel',    esc((p.pid||p.gis||'—').replace(/\s*\d{4}\s*$/,''))],
+    ['Acreage',   wpAcL(p.cac)+(p.dac>0&&Math.abs(p.dac-p.cac)>1?' (deeded '+wpAcL(p.dac)+')':'')],
+    ['Land use',  esc(p.lu||p.cls||'—')],
+    ['Class',     esc(p.cls||'—')],
+    ['Appraised', wpMoneyL(p.appr)],
+    ['Assessed',  wpMoneyL(p.assd)],
+    ['Last sale', (p.sale?esc(p.sale):'—')+(Number(p.price)>0?' · '+wpMoneyL(p.price):'')]
+  ];
+  const url=tpadUrl({GISLINK:p.gis,PARCELID:p.pid});
+  const link=url?'<a href="'+url+'" target="_blank" rel="noopener" style="display:block;margin-top:7px;padding-top:6px;border-top:1px solid #e6eaee;color:#16465f;font-size:11.5px;font-weight:600;text-decoration:none">View full record on TN Property Assessment ↗</a>':'';
+  return '<div style="font:12px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;min-width:230px">'
+    +'<div style="font-weight:700;margin-bottom:5px;color:#a8442f">'+(owner||'Parcel')+'</div>'
+    +'<table style="border-collapse:collapse">'
+    +rows.map(r=>'<tr><td style="color:#6b7680;padding:1px 8px 1px 0;vertical-align:top;white-space:nowrap">'+r[0]+'</td><td style="vertical-align:top">'+r[1]+'</td></tr>').join('')
+    +'</table>'+wpSpark(p.attom)+link+'</div>';
+}
+function makeWParcels(){
+  return L.geoJSON(WPARCELS,{
+    style:f=>{const c=WCOL[f.properties.wname]||'#a8442f';return {color:c,weight:1.6,fillColor:c,fillOpacity:.20};},
+    onEachFeature:(f,l)=>{
+      l.bindPopup(wpPopup(f.properties),{className:'pclbox',maxWidth:360});
+      l.on('mouseover',()=>l.setStyle({weight:3,fillOpacity:.38}));
+      l.on('mouseout',()=>{ if(wpclLyr) wpclLyr.resetStyle(l); });
+    }
+  });
+}
+
+/* ================= Mid-size parcels (250–500 ac) CLICKABLE layer =================
+   Same mechanism as the "Large Parcels (500+ ac)" layer: renders the real parcel
+   shapes from the property-parcel PMTiles, but styled ONLY for parcels in the
+   250–500 ac band (everything else is hidden). Clicking one opens its assessment
+   popup, with the ATTOM 10-year land-value trend appended where an ATTOM mid-size
+   record matches. Detailed shapes come from the native z12+ tiles, so zoom to 12+. */
+let midPclLyr=null;
+function midOn(){ const c=document.getElementById('ckMid'); return c && c.checked; }
+function makeMidPcl(){
+  const midStyle={weight:1.6, color:'#0d9488', opacity:.95, fill:true, fillColor:'#14b8a6', fillOpacity:.20};
+  return makePclGrid(function(props){ const a=pclAcres(props); return (a>=250 && a<500)?midStyle:[]; });
+}
+function midHintText(){
+  return map.getZoom() < BIG_POLY_MINZ
+    ? 'ATTOM value points shown · zoom to '+BIG_POLY_MINZ+'+ for the parcel shapes'
+    : '250–500 ac parcels + ATTOM points · click either for detail';
+}
+function syncMid(){
+  const show = midOn() && _pcl.ready && map.getZoom() >= BIG_POLY_MINZ;
+  if(show){ if(!midPclLyr) midPclLyr=makeMidPcl(); if(!map.hasLayer(midPclLyr)) map.addLayer(midPclLyr); }
+  else if(midPclLyr && map.hasLayer(midPclLyr)) map.removeLayer(midPclLyr);
+}
+// "Midsize property" = midsize ATTOM value points (all zooms) + 250–500 ac parcel
+// shapes (z12+). Both clickable.
+async function enableMid(){
+  drawMidDots();                                   // midsize ATTOM value points (green dots)
+  if(!map.hasLayer(midDotLyr)) map.addLayer(midDotLyr);
+  if(typeof L.vectorGrid !== 'undefined'){ await initPcl(); }
+  syncMid(); restyleBoundaries();
+  if(map.getZoom() >= BIG_POLY_MINZ && !_pcl.ready) setHint('midHint', pclFailMsg('Mid-size parcel shapes'));
+  else setHint('midHint', midHintText());
+}
+document.getElementById('ckMid').onchange = e => {
+  if(e.target.checked){ setHint('midHint','Loading…'); enableMid(); }
+  else {
+    if(map.hasLayer(midDotLyr)) map.removeLayer(midDotLyr);
+    if(midPclLyr) map.removeLayer(midPclLyr);
+    restyleBoundaries(); setHint('midHint','250–500 ac parcels + ATTOM value points');
+  }
+  valLegend();
+};
+/* ATTOM 10-yr trend block for a clicked mid-size parcel: match the nearest ATTOM
+   mid-band record whose centroid falls within the clicked parcel (proximity scaled
+   to parcel size + an acreage sanity check). '' when there's no ATTOM match yet. */
+function midAttomBlock(ll, clickedAc){
+  if(!LM.length) return '';
+  let best=null, bd=Infinity;
+  for(const p of LM){ const d=map.distance(ll,[p.lat,p.lon]); if(d<bd){ bd=d; best=p; } }
+  if(!best) return '';
+  const radius = Math.sqrt((clickedAc||best.ac)*4047);           // ~parcel radius, metres
+  if(bd > Math.max(400, radius)) return '';
+  if(clickedAc && Math.abs(best.ac-clickedAc) > Math.max(5, clickedAc*0.08)) return '';
+  const s=best.s.filter(e=>e[0]>=YEARS[0]); if(s.length<2) return '';
+  const ys=s.map(d=>d[0]), vs=s.map(d=>d[1]);
+  const y0=ys[0], y1=ys[ys.length-1], v0=vs[0], v1=vs[vs.length-1];
+  const mn=Math.min.apply(null,vs), mx=Math.max.apply(null,vs), W=150,H=34,pad=3;
+  const sx=i=>pad+(W-2*pad)*(ys[i]-y0)/((y1-y0)||1);
+  const sy=v=>H-pad-(H-2*pad)*(v-mn)/((mx-mn)||1);
+  let d=''; for(let i=0;i<vs.length;i++) d+=(i?'L':'M')+sx(i).toFixed(1)+' '+sy(vs[i]).toFixed(1);
+  const up=v1>=v0, col=up?'#0b7a3b':'#b8342a', pct=v0?Math.round((v1/v0-1)*100):0;
+  return '<div style="margin-top:7px;padding-top:6px;border-top:1px solid #e6eaee">'
+    +'<div style="color:#0d9488;font-size:10.5px;font-weight:700;margin-bottom:2px">ATTOM market land value ($/ac) · 250–500 ac</div>'
+    +'<svg width="'+W+'" height="'+H+'" style="display:block"><path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="1.6"/>'
+    +'<circle cx="'+sx(vs.length-1).toFixed(1)+'" cy="'+sy(v1).toFixed(1)+'" r="2.3" fill="'+col+'"/></svg>'
+    +'<div style="font-size:11px;margin-top:1px"><b>'+vMoney(v0)+'</b>/ac ('+y0+') → <b>'+vMoney(v1)+'</b>/ac ('+y1+') '
+    +'<span style="color:'+col+';font-weight:700">'+(up?'▲':'▼')+' '+Math.abs(pct)+'%</span></div></div>';
+}
+
+/* ================= reference parcel layers (from the shared engine) ================= */
+async function addPcl(){
+  const useLocal = await initPcl();
+  if(!document.getElementById('ckPcl').checked) return;
+  if(pclLyr){ map.removeLayer(pclLyr); pclLyr=null; }
+  if(useLocal){ pclMode='local'; pclLyr=makeLocalPcl(); } else { pclMode='arcgis'; pclLyr=makeArcgisPcl(); }
+  map.addLayer(pclLyr); restyleBoundaries(); setHint('pclHint', pclHintText());
+}
+function bigHintText(){
+  return map.getZoom() < BIG_POLY_MINZ
+    ? 'Every 500+ ac parcel as a clickable dot · zoom to '+BIG_POLY_MINZ+'+ for the shapes'
+    : '500+ ac parcel shapes + ATTOM points · click either for detail';
+}
+// "Large property" = the LARGE ATTOM value points (LANDVAL, all zooms) PLUS every
+// 500+ ac parcel: as lightweight clickable CENTROID DOTS when zoomed out (any zoom,
+// so you can see + click them from far away), handing off to the detailed parcel
+// SHAPES once you cross z12 (the lowest zoom the shape tiles exist). Both clickable.
+async function enableBig(){
+  drawValPoints();                                  // large ATTOM value points (green dots)
+  if(!map.hasLayer(valLyr)) map.addLayer(valLyr);
+  syncBig();                                        // far-out dots now; shapes at z12+
+  restyleBoundaries(); setHint('bigHint', bigHintText());
+  if(typeof L.vectorGrid !== 'undefined'){ await initPcl(); syncBig(); }
+  if(map.getZoom() >= BIG_POLY_MINZ && !_pcl.ready) setHint('bigHint', pclFailMsg('Large-parcel shapes'));
+}
+function syncBig(){
+  const on = document.getElementById('ckBig').checked;
+  const showPoly = on && _pcl.ready && map.getZoom() >= BIG_POLY_MINZ;
+  // The 500+ ac parcel DOTS stay on at EVERY zoom whenever Large property is on, so the
+  // parcels are always visible + clickable however far out you are (and there's never a
+  // dead zone if the shape tiles only kick in at a high zoom). Shapes overlay at z12+.
+  if(on){ if(!bigDotsLyr) bigDotsLyr=makeBigDots(); if(!map.hasLayer(bigDotsLyr)) map.addLayer(bigDotsLyr); }
+  else if(bigDotsLyr && map.hasLayer(bigDotsLyr)) map.removeLayer(bigDotsLyr);
+  if(showPoly){ if(!bigLyr) bigLyr=makeBigPcl(); if(!map.hasLayer(bigLyr)) map.addLayer(bigLyr); }
+  else if(bigLyr && map.hasLayer(bigLyr)) map.removeLayer(bigLyr);
+}
+document.getElementById('ckPcl').onchange = e => {
+  if(e.target.checked){
+    if(typeof L.vectorGrid === 'undefined'){ e.target.checked=false; setHint('pclHint','⚠ Tile library failed to load — needs internet'); return; }
+    setHint('pclHint','Loading parcels…'); addPcl();
+  } else { if(pclLyr){ map.removeLayer(pclLyr); pclLyr=null; pclMode=null; } restyleBoundaries(); setHint('pclHint','Best viewed zoomed in · 86 counties'); }
+};
+document.getElementById('ckBig').onchange = e => {
+  if(e.target.checked){ enableBig(); }         // value points show at once; shapes load for z12+
+  else {
+    if(map.hasLayer(valLyr)) map.removeLayer(valLyr);
+    syncBig(); restyleBoundaries(); setHint('bigHint','500+ ac parcels + ATTOM value points');
+  }
+  valLegend();
+};
+// parcel click -> assessment popup (only once zoomed past the boundary hand-off)
+map.on('click', async e => {
+  const pOn = document.getElementById('ckPcl').checked;
+  const bOn = document.getElementById('ckBig').checked;
+  const mOn = document.getElementById('ckMid').checked;
+  if((!pOn && !bOn && !mOn) || !_pcl.ready) return;
+  if(map.getZoom() < PCL_MINZ) return;
+  const tgt = e.originalEvent && e.originalEvent.target;
+  if(tgt && tgt.closest && tgt.closest('.leaflet-marker-pane')) return;   // let value dots keep their popups
+  const props = await pclFeatureAt(e.latlng);
+  if(!props) return;
+  const ac = pclAcres(props);
+  const midHit = mOn && ac>=250 && ac<500;                                // clicked a mid-size parcel
+  if(pOn || (bOn && ac>500) || midHit)
+    openParcelPopup(e.latlng, props, midHit ? midAttomBlock(e.latlng, ac) : '');
+});
+
+/* ================= boundary view manager ================= */
+function setBoundaryPointers(){
+  const handoff = map.getZoom()>=CLICK_ZOOM;
+  const pcelFade = anyPclOn() && map.getZoom()>=PCL_MINZ;
+  const countyActive = geo==='county' && !handoff && !pcelFade;
+  const wsActive     = geo==='wshed'  && !handoff;
+  gj.eachLayer(l=>{ if(l._path) l._path.style.pointerEvents = countyActive?'':'none'; });
+  if(wsLyr) wsLyr.eachLayer(l=>{ if(l._path) l._path.style.pointerEvents = wsActive?'':'none'; });
+}
+function restyleBoundaries(){
+  gj.setStyle(countyStyle);
+  if(wsLyr){ wsLyr.setStyle(wsStyleFor);
+    if(geo==='county') wsLyr.bringToFront(); else gj.bringToFront(); }
+  setBoundaryPointers();
+}
+function refresh(){
+  aggData=unitAgg(geo==='wshed', yr);
+  aggMax=Math.max.apply(null, Object.keys(aggData).map(k=>aggData[k].med).concat([1]));
+  ensureWs();                     // load/keep live HUC8 geometry (both views use it)
+  restyleBoundaries();
+  if(document.getElementById('ckBig').checked) drawValPoints();   // large points only when that layer is on
+  if(midOn()) drawMidDots();                                       // midsize points redraw with the active source (ATTOM vs assessment)
+  valStats(); valTable(); valLegend(); syncAllPclBtn();
+}
+map.on('zoomend', ()=>{
+  restyleBoundaries();
+  syncBig();                       // show/hide large parcels as we cross the BIG_MINZ threshold
+  syncMid();                       // same threshold for the mid-size (250–500 ac) parcels
+  if(pclOn()) setHint('pclHint', pclHintText());
+  if(document.getElementById('ckBig').checked) setHint('bigHint', bigHintText());
+  if(midOn()) setHint('midHint', midHintText());
+});
+
+/* ================= controls wiring ================= */
+// Year tabs are the ATTOM YEAR selector (the "2026 Assessment" option now lives with the
+// four analysis buttons in the summary card). They gray out under an Assessment analysis.
+document.getElementById('yrs').innerHTML=
+  YEARS.map(y=>'<button class="yb" data-y="'+y+'">'+y+'</button>').join('')
+  +'<button class="yb allb on" data-y="all">10-Year Overall</button>'
+  +'<button class="yb sab" id="allPcl">Show All Parcels</button>';
+document.querySelectorAll('.yb[data-y]').forEach(b=>b.onclick=()=>{
+  if(b.disabled) return;
+  yr = b.dataset.y==='all' ? ALL : +b.dataset.y;
+  syncYearTabs(); map.closePopup(); refresh();
+});
+// "Show All Parcels" is meaningless in the 2026 snapshot (they're all shown already)
+function syncAllPclBtn(){
+  const b=document.getElementById('allPcl');
+  b.disabled=isAssess(); b.style.opacity=isAssess()?'.45':'';
+  b.title=isAssess()?'All 2026 assessment parcels are already shown':'';
+}
+document.getElementById('allPcl').onclick=function(){
+  showAllParcels=!showAllParcels; this.classList.toggle('on',showAllParcels);
+  drawValPoints(); valLegend();
+};
+document.querySelectorAll('.gb').forEach(b=>b.onclick=()=>{
+  geo=b.dataset.g; document.querySelectorAll('.gb').forEach(x=>x.classList.toggle('on',x===b));
+  map.closePopup(); refresh();
+});
+// The FOUR analyses in the summary card: {Large, Midsize} × {ATTOM 10-yr, 2026 Assessment}.
+// Each button sets the parcel-size band (drives the choropleth + stats + table) and the
+// data source. ATTOM analyses read the year tabs for the year; Assessment ones are the
+// 2026 county snapshot (year tabs disabled). Midsize + Assessment has no source data yet,
+// so it shows a clear "no data" state (handled in valTable / valStats).
+function syncAnalysisBtns(){
+  const src = isAssess() ? 'assess' : 'attom';
+  document.querySelectorAll('#szTog .szb').forEach(x=>
+    x.classList.toggle('on', x.dataset.size===size && x.dataset.src===src));
+}
+function syncYearTabs(){
+  const dis = isAssess();
+  document.querySelectorAll('.yb[data-y]').forEach(x=>{
+    x.disabled = dis; x.style.opacity = dis ? '.4' : '';
+    x.classList.toggle('on', !dis && ((x.dataset.y==='all' && yr===ALL) || (+x.dataset.y===yr)));
+  });
+}
+document.querySelectorAll('#szTog .szb').forEach(b=>b.onclick=()=>{
+  size = b.dataset.size;
+  yr = (b.dataset.src==='assess') ? ASSESS : (yr===ASSESS ? ALL : yr);   // keep the ATTOM year when staying in ATTOM
+  syncAnalysisBtns(); syncYearTabs(); map.closePopup(); refresh();
+});
+
+showServeBannerIfFile();   // warn + guide if opened as a file:// URL (parcels need http)
+renderValTrend(); renderPrice();
+document.querySelectorAll('.pxthr .tb').forEach(b=>b.onclick=()=>{
+  curThr=+b.dataset.t; document.querySelectorAll('.pxthr .tb').forEach(x=>x.classList.toggle('on',x===b)); renderPrice();
+});
+
+refresh();
+fitMapTo(gj);   // robust fit (handles container-width race at load)
+</script></body></html>
