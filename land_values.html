@@ -18,7 +18,7 @@
 
 <!-- ============ shared cross-page navigation ============ -->
 <nav class="nav">
-  <a href="land_values.html" class="on">Land Values<span class="ns">ATTOM · 10-yr history · 250–1,200 ac</span></a>
+  <a href="land_values.html" class="on">Land Values<span class="ns">ATTOM · 10-yr history · 500–1,200 ac</span></a>
 </nav>
 
 <header>
@@ -27,12 +27,6 @@
 <div class="sub">Assessor market land value per acre for rural tracts (<b>250&ndash;1,200 acres</b>), 2016&ndash;2025, from ATTOM. <b>Refreshed on demand</b> &mdash; run to pull the latest ATTOM values.</div>
 </header>
 
-<div class="card">
-<h2>What This Map Shows</h2>
-<p>This page tracks the <b>assessor's market land value per acre</b> for Tennessee's large rural parcels &mdash; every tract between <b>250 and 1,200 acres</b> that ATTOM returned a value for. Values are shown as a <b>rising envelope</b> (Tennessee reappraises on multi-year cycles; between-cycle years simply carry the last appraisal forward). The window is the <b>past ten years, 2016&ndash;2025</b>.</p>
-<p>Pick any <b>year tab</b> to shade the map by that year's median land value, or <b>10-Year Overall</b> for the current snapshot with each parcel dot colored by its ten-year change. Switch between <b>By County</b> and <b>By Watershed</b> with the toggle. In <b>County</b> view counties are filled by median land value and watershed boundaries stay visible as outlines; in <b>Watershed</b> view the HUC8 basins are filled with a light, semi-transparent shade and county lines drop back to outlines. Zoom to level&nbsp;15 and the boundaries hand off &mdash; individual <b>parcels and value dots</b> become the clickable layer, so you can read a single property without selecting its whole county or watershed. <b>Show All Parcels</b> plots every parcel in the sample regardless of the year filter.</p>
-<div class="warn"><b>How to read this.</b> Values are the assessor's <i>market</i> land value from <b>ATTOM</b> &mdash; appraisals, not sale prices. This sample is <b>refreshed from the ATTOM API by the local pipeline</b> rather than on page load. County boundaries are embedded and work offline; <b>watershed boundaries stream live from ArcGIS Online and need internet</b>, and the parcel layer loads from the local <code>tn_parcels.pmtiles</code> (run and open <code>http://localhost:8777/land_values.html</code>). The ATTOM and TDEC datasets are kept completely independent.</div>
-</div>
 
 <div class="stats" id="stats"></div>
 
@@ -178,23 +172,9 @@ function sizeName(){ return size==='mid' ? 'Midsize' : 'Large'; }
 
 const map = L.map('map',{scrollWheelZoom:true}).setView([35.83,-86.2],7);
 
-/* ---------- switchable base maps ---------- */
-const ATTRIB='&copy; OpenStreetMap &copy; CARTO | Boundaries: TN GIS | Land value: ATTOM';
-// "Streets": labeled base that shows city names + highways/roads (default)
-const baseStreets=L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-   {attribution:ATTRIB,maxZoom:19});
-// "Light": clean, label-free base (best for reading the color choropleth)
-const baseLight=L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png',
-   {attribution:ATTRIB,maxZoom:19});
-// "Satellite": aerial imagery
-const baseSat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-   {attribution:'Imagery &copy; Esri, Maxar, Earthstar Geographics',maxZoom:19});
-baseStreets.addTo(map);   // default so cities + highways are visible
-
-// road & place labels that stay ON TOP of the data (optional overlay, on by default)
-map.createPane('labels'); map.getPane('labels').style.zIndex=490; map.getPane('labels').style.pointerEvents='none';
-const labelsOv=L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png',
-   {pane:'labels',maxZoom:19,opacity:.9});
+/* ---------- base map: clean label-free light base (matches HD Requests) ---------- */
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png',
+   {attribution:'&copy; OpenStreetMap &copy; CARTO | Boundaries: TN GIS | Land value: ATTOM',maxZoom:19,opacity:.55}).addTo(map);
 
 /* ---------- Tennessee state border (dissolved from the county polygons) ---------- */
 map.createPane('stateln'); map.getPane('stateln').style.zIndex=485; map.getPane('stateln').style.pointerEvents='none';
@@ -203,14 +183,6 @@ const tnBorder = (typeof TNSTATE!=='undefined') ? L.layerGroup([
   L.geoJSON(TNSTATE,{pane:'stateln',interactive:false,style:{color:'#26374a',weight:2.4,opacity:.9}})    // crisp state outline
 ]) : null;
 if(tnBorder) tnBorder.addTo(map);
-
-const overlays={'Road & place labels on top':labelsOv};
-if(tnBorder) overlays['Tennessee border']=tnBorder;
-L.control.layers(
-  {'Streets (cities & highways)':baseStreets,'Light (clean)':baseLight,'Satellite':baseSat},
-  overlays,
-  {position:'topright',collapsed:true}
-).addTo(map);
 
 /* ---------- live zoom-level readout ---------- */
 const zoomBox=L.control({position:'bottomleft'});
@@ -248,8 +220,8 @@ function anyPclOn(){ return document.getElementById('ckPcl').checked || document
 /* ================= county layer (filled choropleth / outline) ================= */
 function countyChoro(f){ const a=aggData[f.properties.COUNTY];
   const faded = anyPclOn() && map.getZoom()>=PCL_MINZ;
-  return {color:'#c65a1e',weight:faded?0:1,opacity:faded?0:.9,fill:true,fillColor:valFillCol(a&&a.med),fillOpacity:faded?0:(a?.85:.25)}; }   // sienna border kept even when filled
-function countyOutline(f){ return {fill:false,weight:1,color:'#c65a1e',opacity:.9}; }   // warm sienna, thin, solid
+  return {color:'#fff',weight:faded?0:1,opacity:faded?0:1,fill:true,fillColor:valFillCol(a&&a.med),fillOpacity:faded?0:(a?.85:.25)}; }   // HD style: white border when filled
+function countyOutline(f){ return {fill:false,weight:1,color:'#9aa7b2',opacity:.8}; }   // HD style: gray outline
 function countyStyle(f){ return geo==='county' ? countyChoro(f) : countyOutline(f); }
 const gj=L.geoJSON(GEO,{style:countyStyle,onEachFeature:(f,l)=>{
   const n=f.properties.COUNTY;
@@ -274,16 +246,29 @@ function hov(n){
 /* ================= watershed layer (filled light / dashed outline) ================= */
 let wsLyr=null, wsBuilding=false, wsNameByHuc={};
 function wsChoro(f){ const a=aggData[wsHucOf(f)];
-  return {color:'#1668c0',weight:1.3,opacity:.9,dashArray:'5,4',fill:true,fillColor:valFillCol(a&&a.med),fillOpacity:a?.5:.16}; }   // blue dashed border kept even when filled
-function wsOutline(f){ return {fill:false,weight:1.3,color:'#1668c0',opacity:.9,dashArray:'5,4'}; }   // cool blue, thin, dashed
+  return {color:'#ffffff',weight:1,opacity:.9,fill:true,fillColor:valFillCol(a&&a.med),fillOpacity:a?.5:.16}; }   // HD style: white border, light fill
+function wsOutline(f){ return {fill:false,weight:1.4,color:'#0d6b8a',opacity:.75,dashArray:'6,4'}; }   // HD style: teal dashed outline
 function wsStyleFor(f){ return geo==='wshed' ? wsChoro(f) : wsOutline(f); }
+// update the side hover panel for a watershed (mirrors hov() for counties)
+function wsHov(nm,a){
+  const h=document.getElementById('hov');
+  if(!a){ h.innerHTML='<div class="hn">'+esc(nm)+'</div><div style="color:#7c8b97">No '+(isAssess()?'assessment':'ATTOM')+' sample parcels</div>'; return; }
+  h.innerHTML='<div class="hn">'+esc(nm)+'</div>'+
+    '<div style="font-size:19px;font-weight:700;color:#0f3245">'+vMoney(a.med)+'<span style="font-size:12px;color:#7c8b97">/ac</span></div>'+
+    '<div style="font-size:11.5px;color:#7c8b97;margin-bottom:2px">median land value · '+yrLabel()+(isAssess()?' assessment':'')+'</div>'+
+    '<div style="font-weight:600">'+a.n+' parcel'+(a.n===1?'':'s')+(a.chg!=null?' · <span style="color:'+(a.chg>=0?'#1a7f4b':'#b8342a')+'">'+(a.chg>=0?'+':'')+a.chg+'% 10-yr</span>':'')+'</div>';
+}
 function wsEach(f,l){
   const nm=wsNameOf(f), huc=wsHucOf(f);
-  l.bindTooltip('<b>'+esc(nm)+'</b>'+(aggData[huc]?'':' · no sample parcels'),{sticky:true,className:'pclbox'});
+  l.bindTooltip('<b>'+esc(nm)+'</b>',{sticky:true,className:'pclbox'});   // content refreshed live on hover (below)
   l.on('click',()=>{ if(geo!=='wshed') return;
     if(map.getZoom()>=CLICK_ZOOM) return;                          // hand off to parcels/dots
     valAggPopup(aggData[huc], nm, l.getBounds().getCenter()); });
-  l.on('mouseover',e=>{ if(geo==='wshed') e.target.setStyle({weight:2.4,color:'#0f3245'}); });
+  l.on('mouseover',e=>{
+    const a=aggData[huc];                                          // recompute NOW — reflects the current year/mode
+    l.setTooltipContent('<b>'+esc(nm)+'</b>'+(a?'':' · no sample parcels'));
+    if(geo==='wshed'){ e.target.setStyle({weight:2.4,color:'#0f3245'}); wsHov(nm,a); }
+  });
   l.on('mouseout', e=>e.target.setStyle(wsStyleFor(f)));
 }
 function ensureWs(){
@@ -433,10 +418,10 @@ function valTable(){
   document.getElementById('ys').innerHTML='<h3>'+sizeName()+' parcels ('+bandLabel()+') · '+(isAssess()?'2026 assessment · ':(yr===ALL?'2016–2025 · ':yr+' · '))+(byW?'by watershed':'by county')+'</h3>'+
     (isAssess()
       ? (size==='mid'
-          ? '<p><b>No 250–500 ac assessment data loaded yet.</b> Run against parcel data to generate (the 250–500 ac slice of the same TN county-assessment source as the large band) and this table fills in. Meanwhile, switch to <b>Large</b> or <b>Midsize · ATTOM</b>.</p>'
+          ? '<p><b>No 250–500 ac assessment data loaded yet.</b> Run <code>build_midparcels.py</code> against your parcel data to generate <code>tn_midparcels.js</code> (the 250–500 ac slice of the same TN county-assessment source as the large band) and this table fills in. See the README. Meanwhile, switch to <b>Large</b> or <b>Midsize · ATTOM</b>.</p>'
           : '<p>Median <b>land market value per acre</b> for the <b>'+srcLen.toLocaleString()+'</b> large parcels (500–1,200 ac) carrying a value in the <b>county assessment</b> data (Comptroller, tax year 2026), grouped by '+(byW?'HUC8 basin':'county')+'. This reaches far more ground than the ATTOM sample, but it is a single snapshot, so there is no ten-year change.</p>')
       : (srcLen===0
-          ? '<p>No <b>midsize (250–500 ac)</b> ATTOM parcels loaded yet — to fetch the midsize band and this table fills in. Meanwhile, switch to <b>Large</b>.</p>'
+          ? '<p>No <b>midsize (250–500 ac)</b> ATTOM parcels loaded yet — run <code>run_update.cmd</code> to fetch the midsize band and this table fills in. Meanwhile, switch to <b>Large</b>.</p>'
           : '<p>Median assessor market land value per acre for the <b>'+srcLen+'</b> '+sizeName().toLowerCase()+' parcels ('+bandLabel()+') in the ATTOM sample, grouped by '+(byW?'HUC8 basin':'county')+' and ranked by median '+ylab+' value. Dot color on the map shows each parcel&rsquo;s ten-year change.</p>'));
   const rows=Object.keys(aggData).map(k=>({k, name:byW?(wsNameByHuc[k]||k):k, n:aggData[k].n, med:aggData[k].med, chg:aggData[k].chg, acmed:aggData[k].acmed}))
     .filter(r=>r.med>0).sort((a,b)=>b.med-a.med).slice(0,15);
@@ -786,6 +771,7 @@ document.getElementById('allPcl').onclick=function(){
 };
 document.querySelectorAll('.gb').forEach(b=>b.onclick=()=>{
   geo=b.dataset.g; document.querySelectorAll('.gb').forEach(x=>x.classList.toggle('on',x===b));
+  document.getElementById('hov').innerHTML='<div class="hn">Hover a '+(geo==='wshed'?'watershed':'county')+'</div><div style="color:#7c8b97">&mdash;</div>';
   map.closePopup(); refresh();
 });
 // The FOUR analyses in the summary card: {Large, Midsize} × {ATTOM 10-yr, 2026 Assessment}.

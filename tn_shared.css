@@ -121,5 +121,5 @@ tbody tr:hover{background:#f7f9fb;cursor:pointer}
 .yb.sab{margin-left:4px;border-color:#0b7a3b;color:#0b7a3b}
 .yb.sab.on{background:#0b7a3b;border-color:#0b7a3b;color:#fff}
 /* outline-only legend swatches for the reference boundary in the "other" view */
-.swco{width:15px;height:9px;border:1.4px solid #c65a1e;background:transparent;flex:none}
-.swws{width:15px;height:9px;border:1.4px dashed #1668c0;background:transparent;flex:none}
+.swco{width:15px;height:9px;border:1.4px solid #9aa7b2;background:transparent;flex:none}
+.swws{width:15px;height:9px;border:1.4px dashed #0d6b8a;background:transparent;flex:none}
