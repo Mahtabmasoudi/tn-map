@@ -46,7 +46,7 @@
 <div class="hint" id="pclHint">Every parcel · zoom in · 86 of 95 counties</div>
 </div>
 <div class="grp">
-<label><input type="checkbox" id="ckBig"><span class="swb"></span> Large property</label>
+<label><input type="checkbox" id="ckBig" checked><span class="swb"></span> Large property</label>
 <div class="hint" id="bigHint">500+ ac parcels + ATTOM value points</div>
 </div>
 <div class="grp">
@@ -804,5 +804,7 @@ document.querySelectorAll('.pxthr .tb').forEach(b=>b.onclick=()=>{
 });
 
 refresh();
+// Large property is checked by default → show its ATTOM value points (clickable) at load
+if(document.getElementById('ckBig').checked) enableBig();
 fitMapTo(gj);   // robust fit (handles container-width race at load)
 </script></body></html>
